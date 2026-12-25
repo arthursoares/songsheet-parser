@@ -419,6 +419,7 @@ def group_summary(group_id: str, rows: list) -> dict:
         "status": _one_or_mixed({row["status"] for row in rows}),
         "statuses": statuses,
         "songs": len({(row["album"], row["file"], row["song_index"]) for row in rows}),
+        "titles": list(dict.fromkeys(row["title"] for row in rows)),
         "entries": len(rows),
         "sample": public_occurrence(first),
     }

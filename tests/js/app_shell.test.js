@@ -93,3 +93,12 @@ test("comparison wording names changed strings and never calls a missing reading
     assert.match(Shell.comparisonText("x,0,2,0,1,0", "x,3,2,0,1,0", true), /proposed reading/);
   });
 });
+
+test("on narrow screens the queue keeps a header row for the save message instead of covering its controls", () => {
+  const css = readFileSync(join(root, "qa_shell.css"), "utf8");
+  const overlay = css.indexOf(".save-status{position:absolute");
+  const row = css.indexOf("body:is([data-view=queue],[data-view=preview]) .save-status{position:static;order:6;flex:1 0 100%");
+  assert.ok(overlay > 0 && row > overlay);
+  assert.equal(css.slice(overlay, row).includes("@media"), false, "both rules apply at the same widths");
+  assert.match(css, /body\[data-view=queue\] \.save-status:empty\{display:block;min-height:/);
+});

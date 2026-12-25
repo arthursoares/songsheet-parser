@@ -918,7 +918,7 @@ function saveAndUndo() {
     vm.runInContext(fs.readFileSync(require.resolve(`../../scripts/qa_static/${name}`), "utf8"), context);
   }
   const run = (code) => vm.runInContext(code, context);
-  run(`rerenderAll = () => {}; api = () => reply();
+  run(`rerenderAll = () => {}; const httpApi = api; api = () => reply();
     Object.assign(state, { doc: { songs: [{ note: "start" }] }, album: "a", file: "s.json", activeView: "queue" });
     state.savedSnapshot = JSON.stringify(state.doc);`);
   const app = {
@@ -992,4 +992,72 @@ test("a failed save leaves its edits undoable", async () => {
   assert.equal(app.undo(), true);
   assert.equal(app.undo(), false);
   assert.equal(app.run("state.doc.songs[0].note"), "one");
+});
+
+// Replies pass through the real api(), so the HTTP status reaches the save code.
+function saveOverHttp() {
+  const app = saveAndUndo();
+  const calls = [];
+  app.run("globalThis").fetch = () => new Promise((resolve, reject) => calls.push({ resolve, reject }));
+  app.run("api = httpApi");
+  app.save = () => {
+    const done = app.run("save()");
+    return async (status, body = { ok: status === 200, error: "refused" }) => {
+      const call = calls.shift();
+      if (status) call.resolve({ ok: status === 200, status, json: async () => body });
+      else call.reject(new Error("connection lost"));
+      return done;
+    };
+  };
+  app.status = () => app.run("$('saveStatus').textContent");
+  return app;
+}
+
+test("undo to the saved song during a save the server then rejects ends clean", async () => {
+  for (const status of [400, 403, 422]) {
+    const app = saveOverHttp();
+    app.edit("A");
+    await app.save()(200);
+    app.edit("B");
+    const finish = app.save();
+    app.undo();
+    assert.equal(app.now(), "A,true,false,true", "nothing is clean until the reply");
+    assert.equal((await finish(status)).ok, false);
+    assert.equal(app.now(), "A,false,false,true");
+    assert.equal(app.status(), "save failed: refused");
+    app.redo();
+    assert.equal(app.now(), "B,true,true,false", "the rejected edit can be brought back");
+    app.undo();
+    assert.equal(app.now(), "A,false,false,true");
+  }
+});
+
+test("a rejected save keeps edits that differ from the saved song", async () => {
+  const app = saveOverHttp();
+  app.edit("A");
+  await app.save()(200);
+  app.edit("B");
+  const finish = app.save();
+  app.undo(); app.edit("C");
+  await finish(422);
+  assert.equal(app.now(), "C,true,true,false");
+  assert.equal(app.status(), "Unsaved changes · save failed: refused");
+});
+
+test("a conflict, server error or lost reply never reports the undone song as clean", async () => {
+  for (const status of [409, 500, 0]) {
+    for (const undoFirst of [true, false]) {
+      const app = saveOverHttp();
+      app.edit("A");
+      await app.save()(200);
+      app.edit("B");
+      const finish = app.save();
+      if (undoFirst) app.undo();
+      await finish(status);
+      if (!undoFirst) app.undo();
+      assert.equal(app.now(), "A,true,false,true", `${status} ${undoFirst}`);
+      await app.save()(200);
+      assert.equal(app.now(), "A,false,false,true", "a later successful save settles it");
+    }
+  }
 });

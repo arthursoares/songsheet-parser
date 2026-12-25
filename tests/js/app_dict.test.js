@@ -744,3 +744,102 @@ for (const [change, entry, count] of [
     assert.equal(resumed, 1);
   });
 }
+
+// Unvoiced A, B and C; merge A+B drafted, and optionally C open for editing.
+function unvoicedDrafts({ merge = "D", edit = "A", dialog = false, chords = ["A", "B", "C"] } = {}) {
+  const initialDoc = { songs: [{ sections: [{ bars: [chords.map((chord) => ({ chord }))] }] }] };
+  const app = createDictHarness({ initialDoc, dialog });
+  for (const chord of ["A", "B"]) app.rowFor(chord, "").querySelector("[data-sel]").click();
+  app.get("dMergeBtn").click();
+  if (merge) app.get("dMergeName").input(merge);
+  if (edit) openGroup(app, ["C", ""]).querySelector(".dName").value = edit;
+  const bar = initialDoc.songs[0].sections[0].bars[0];
+  return { app, bar, names: () => bar.map((entry) => entry.chord).join("/") };
+}
+
+for (const [merge, edit, expected] of [
+  ["D", "A", "D/D/A"], // The edit joins a group being merged away.
+  ["C", "A", "C/C/A"], // Each result is the other draft's source: no order is safe.
+  ["C", "E", "C/C/E"], // The merge joins the group being edited.
+  ["D", "D", "D/D/D"], // Asked for explicitly.
+]) {
+  test(`merging A+B into ${merge} while editing C to ${edit} gives ${expected}`, () => {
+    const { app, names } = unvoicedDrafts({ merge, edit });
+    assert.equal(app.context.applyDictDrafts().ok, true);
+    assert.equal(names(), expected);
+    assert.equal(app.undoCount(), 1); // One Save, one step back.
+    assert.equal(app.guard.hasDraft(), false);
+  });
+}
+
+test("neither Dictionary draft applies unless both can", () => {
+  for (const options of [{ merge: "bad chord" }, { edit: "bad chord" }]) {
+    const { app, names } = unvoicedDrafts(options);
+    let submitted = 0;
+    app.context.barsSubmit = () => { submitted += 1; return true; };
+    vm.runInContext("chordEditorHasDraft = () => true; submitActiveChord = barsSubmit;", app.context);
+    const result = app.context.applyDictDrafts();
+    assert.equal(result.ok, false);
+    assert.match(result.error, /Not a valid ChordMark chord/);
+    assert.equal(submitted, 0); // Bars is not touched for a batch that cannot run.
+    assert.equal(names(), "A/B/C");
+    assert.equal(app.undoCount(), 0);
+    assert.equal(app.guard.hasDraft(), true);
+  }
+});
+
+test("drafts that target the same chords are rejected before either applies", () => {
+  const { app, names } = unvoicedDrafts({ edit: null });
+  openGroup(app, ["A", ""]).querySelector(".dName").value = "E";
+  assert.match(app.context.applyDictDrafts().error, /same chords/);
+  assert.equal(names(), "A/B/C");
+  assert.equal(app.undoCount(), 0);
+});
+
+test("a chord joining a selected group is never merged without being accepted", () => {
+  const { app, names } = unvoicedDrafts();
+  app.editor().querySelector(".apply").click(); // C becomes A on its own first.
+  assert.equal(names(), "A/B/A");
+  assert.match(app.get("dMergeErr").textContent, /Changed: A now has 2 occurrences/);
+  assert.equal(app.context.applyDictDrafts().ok, false);
+  app.get("dMergeApply").click();
+  assert.equal(names(), "A/B/A");
+  assert.equal(app.get("dMergeName").value, "D");
+  app.get("dMergeUseSelection").click();
+  app.get("dMergeApply").click();
+  assert.equal(names(), "D/D/D");
+});
+
+test("history that changes membership blocks both kinds of draft until seen", () => {
+  const { app, bar, names } = unvoicedDrafts({ chords: ["A", "B", "C", "G"], merge: null, edit: "E" });
+  bar[3].chord = "C"; // Undo or redo moved a chord into the edited group.
+  app.renderDict();
+  app.renderDict(); // Re-rendering alone is not consent.
+  assert.match(app.editor().querySelector(".derr").textContent, /now has 2 occurrences/);
+  assert.match(app.context.applyDictDrafts().error, /now has 2 occurrences/);
+  assert.equal(names(), "A/B/C/C");
+  assert.equal(app.editor().querySelector(".dName").value, "E");
+  assert.equal(app.context.applyDictDrafts().ok, true);
+  assert.equal(names(), "A/B/E/E");
+
+  bar[3].chord = "A"; // An open, untyped merge form is protected too.
+  app.renderDict();
+  app.get("dMergeApply").click();
+  assert.equal(names(), "A/B/E/A");
+});
+
+test("a Bars edit applied from the leave dialog is rechecked against both drafts", async () => {
+  const { app, bar, names } = unvoicedDrafts({ dialog: true, chords: ["A", "B", "C", "G"] });
+  let bars = true, resumed = 0;
+  app.context.barsHasDraft = () => bars;
+  app.context.barsSubmit = () => { bar[3].chord = "B"; bars = false; return true; };
+  vm.runInContext("chordEditorHasDraft = barsHasDraft; submitActiveChord = barsSubmit;", app.context);
+  app.guard.confirmLeave(() => resumed++);
+  await app.get("unsavedApply").onclick();
+  assert.match(app.get("unsavedError").textContent, /Changed: B now has 2 occurrences/);
+  assert.equal(names(), "A/B/C/B");
+  assert.equal(resumed, 0);
+  assert.equal(app.undoCount(), 0);
+  assert.equal(app.editor().querySelector(".dName").value, "A");
+  assert.equal(app.get("dMergeName").value, "D");
+});

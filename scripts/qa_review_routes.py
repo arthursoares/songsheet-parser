@@ -18,6 +18,7 @@ from qa_shape_edits import (
     MAX_CHORD,
     MAX_VOICING,
     REVIEW_DECISIONS,
+    RecoveryRequiredError,
     ShapeEditError,
     StaleSelectionError,
     _valid_voicing,
@@ -62,6 +63,8 @@ def _guarded(handler):
             return exc.response
         except StaleSelectionError as exc:
             return _stale(exc.files).response
+        except RecoveryRequiredError as exc:
+            return _Refused(409, "recovery_pending", str(exc)).response
         except ShapeEditError as exc:
             return _Refused(409, "conflict", str(exc)).response
         except (OSError, ValueError):
@@ -202,10 +205,7 @@ def _decision_body(body: bytes) -> dict:
 @_guarded
 def handle_decisions(library: Library, params: dict, body: bytes, write_lock):
     payload = _decision_body(body)
-    if problem := shape_routes.recovery_problem(library.root):
-        raise _Refused(
-            409, "recovery_pending", f"Resolve the interrupted Shapes batch first. {problem}"
-        )
+    shape_routes._check_recovered(library.root)
     view = _view(library, params)
     if payload["revision"] != view.revision:
         raise _stale()
@@ -226,7 +226,7 @@ def handle_decisions(library: Library, params: dict, body: bytes, write_lock):
             check_shape_names([chord or rows[0]["chord"]], target, explicit=chord is not None)
         else:
             check_chord_name(chord)
-    with write_lock:
+    with shape_routes.batch_write(library.root, write_lock):
         result = apply_review_decision(
             library.root,
             shape_routes._cache_path(library.root) / "batches",

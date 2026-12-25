@@ -95,7 +95,28 @@ function chordReviewFlag(coords, entry = chordAt(coords)) {
   return flagReason(entry);
 }
 
+// What the panel last displayed. A decision must be about this exact chord.
+let shownChordReview = null;
+
+function chordReviewIsShown(selection) {
+  if (!selection || !shownChordReview || shownChordReview.doc !== state.doc ||
+      compareChordCoords(shownChordReview.coord, selection) !== 0) return false;
+  const entry = chordAt(selection);
+  const snapshot = chordReviewSnapshot(entry);
+  return shownChordReview.entry === entry &&
+    Object.keys(snapshot).every((key) => shownChordReview.snapshot[key] === snapshot[key]);
+}
+
+// Show the current chord instead of deciding on one the reviewer has not seen.
+function confirmChordReviewShown(selection) {
+  if (chordReviewIsShown(selection)) return true;
+  renderChordReview(true);
+  if (selection) $("chordReviewMessage").textContent = "The view was out of date. Check this chord, then decide.";
+  return false;
+}
+
 function renderChordReview(focus = false) {
+  shownChordReview = null;
   const coords = chordReviewCoords();
   updateChordReviewEntryPoint();
   const selection = coords[chordReview.index];
@@ -149,6 +170,7 @@ function renderChordReview(focus = false) {
   $("chordReviewPrev").disabled = chordReview.index === 0;
   $("chordReviewNext").disabled = chordReview.index === coords.length - 1;
   syncChordReviewCrop(selection, entry);
+  shownChordReview = { doc: state.doc, coord: selection, entry, snapshot: chordReviewSnapshot(entry) };
 }
 
 function syncChordReviewCrop(selection = activeChordSelection(), entry) {
@@ -204,7 +226,7 @@ function moveChordReview(direction, flagged = false) {
 function decideChordReview(action, advance = true) {
   const coords = chordReviewCoords();
   const selection = coords[chordReview.index];
-  if (!selection) return;
+  if (!confirmChordReviewShown(selection)) return;
   const entry = chordAt(selection);
   if (action === "accept" && (!entry.voicing_printed || (entry.voicing || "") === entry.voicing_printed)) {
     $("chordReviewMessage").textContent = !entry.voicing_printed
@@ -244,14 +266,20 @@ function decideChordReview(action, advance = true) {
 
 function toggleChordReview() {
   if (state.activeView === "chordReview") { showView("bars"); return; }
+  enterChordReview();
+}
+
+// Also the continuation after a draft dialog, so resuming always draws the chord.
+function enterChordReview() {
   if (!state.doc) return;
-  if (!confirmChordDraftDiscard(toggleChordReview)) return;
+  if (!confirmChordDraftDiscard(enterChordReview)) return;
   const previous = state.sel;
+  if (showView("chordReview", enterChordReview) === false) return;
   closeChordEditor();
   $("chordReviewMessage").textContent = "";
-  if (showView("chordReview") === false) return;
-  if (previous && chordAt(previous).chord !== "%") selectChordReviewEntry(previous);
-  else renderChordReview(true);
+  const index = previous ? chordReviewCoords().findIndex((coord) => compareChordCoords(coord, previous) === 0) : -1;
+  if (index >= 0) chordReview.index = index;
+  renderChordReview(true);
 }
 
 function editChordInReview() {
@@ -266,6 +294,7 @@ function editChordInReview() {
 }
 
 async function finishChordReview() {
+  if (!confirmChordReviewShown(chordReviewCoords()[chordReview.index])) return;
   const button = $("chordReviewDone");
   const doc = state.doc;
   button.disabled = true;

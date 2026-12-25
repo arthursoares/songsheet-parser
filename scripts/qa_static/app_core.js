@@ -215,6 +215,9 @@ async function api(path, opts) {
   if (revision && data && typeof data === "object") {
     data[Symbol.for("songsheetRevision")] = revision;
   }
+  if (r.ok === false && data && typeof data === "object") {
+    data[Symbol.for("songsheetStatus")] = r.status;
+  }
   return data;
 }
 

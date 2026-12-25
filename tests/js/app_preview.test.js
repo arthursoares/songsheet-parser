@@ -319,12 +319,14 @@ function layoutPreview(fetch, saved = null) {
     app.elements[id] = { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; },
       addEventListener: (_event, handler) => { events[id] = handler; }, ...extra };
   };
-  control("pvLayout");
+  const classes = new Set();
+  control("pvLayout", { classList: { toggle: (name) => classes.delete(name) ? false : !!classes.add(name) } });
+  control("pvLayoutToggle");
   control("pvLayoutReset");
   Object.keys(LAYOUT).forEach((id) => { control(id); control(`${id}Value`); });
   app.elements.pvStyle.value = "classic";
   app.wireExport();
-  return { ...app, store, timers, reset: () => events.pvLayoutReset(),
+  return { ...app, store, timers, classes, reset: () => events.pvLayoutReset(), toggle: () => events.pvLayoutToggle(),
     drag: (id, value) => { app.elements[id].value = String(value); events[id](); },
     tick: async () => {
       const pending = [...timers.values()];
@@ -436,4 +438,33 @@ test("each layout slider is labelled and keeps to the range the server accepts",
     assert.match(html, new RegExp(`<label for="${id}">[^<]+</label>`));
     assert.match(html, new RegExp(`<input type="range" id="${id}" min="${low}" max="${high}" step="5" value="100"`));
   }
+});
+
+test("the Layout button folds the sliders and is offered only for Classic Songbook", async () => {
+  const app = layoutPreview(async () => response("Chart"));
+  await app.render();
+  assert.equal(app.elements.pvLayoutToggle.hidden, false);
+  app.toggle();
+  assert.equal(app.classes.has("open"), true);
+  assert.equal(app.elements.pvLayoutToggle.attributes["aria-expanded"], "true");
+  app.toggle();
+  assert.equal(app.classes.has("open"), false);
+  assert.equal(app.elements.pvLayoutToggle.attributes["aria-expanded"], "false");
+  app.elements.pvStyle.value = "target";
+  await app.render();
+  assert.equal(app.elements.pvLayoutToggle.hidden, true);
+});
+
+test("small screens keep a readable chart with the sliders folded behind the Layout button", () => {
+  const css = readFileSync(join(__dirname, "../../scripts/qa_static/qa_base.css"), "utf8");
+  const html = readFileSync(join(__dirname, "../../scripts/qa_static/index.html"), "utf8");
+  assert.match(css, /\.cmsplit\{[^}]*flex:1 0 160px;min-height:160px\}/);
+  const start = css.indexOf("@media (max-width:760px),(max-height:560px){");
+  assert.ok(start > 0);
+  const small = css.slice(start, css.indexOf("\n}", start));
+  assert.match(small, /#pvLayoutToggle\{display:inline-block\}/);
+  assert.match(small, /\.pv-layout:not\(\.open\)\{display:none\}/);
+  assert.ok(css.indexOf("#pvLayoutToggle{display:none}") < start, "larger screens show the sliders without a button");
+  assert.match(html, /id="pvLayoutToggle"[^>]*aria-expanded="false" aria-controls="pvLayout"/);
+  assert.match(/<div class="pv-export-menu">([\s\S]*?)<\/div>/.exec(html)[1], /id="pvExportAlbum"/);
 });

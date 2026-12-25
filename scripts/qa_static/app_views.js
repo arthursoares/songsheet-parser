@@ -728,6 +728,11 @@ function wirePreviewLayout() {
     for (const field of Object.keys(previewLayout)) previewLayout[field] = 100;
     previewLayoutChanged();
   });
+  // Small screens fold the sliders away (see qa_base.css); larger ones always show them.
+  $("pvLayoutToggle")?.addEventListener("click", () => {
+    const open = $("pvLayout").classList.toggle("open");
+    $("pvLayoutToggle").setAttribute("aria-expanded", String(open));
+  });
   syncPreviewLayoutControls();
 }
 
@@ -804,6 +809,7 @@ async function togglePreviewSource() {
 function syncPreviewOptions(style) {
   const fixed = style === "classic";
   if ($("pvLayout")) $("pvLayout").hidden = !fixed;
+  if ($("pvLayoutToggle")) $("pvLayoutToggle").hidden = !fixed;
   for (const id of ["pvDict", "pvBars", "pvDiagrams"]) {
     const select = $(id), label = select.closest?.("label");
     select.disabled = fixed;

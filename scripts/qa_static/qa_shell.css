@@ -126,6 +126,14 @@ body[data-view=shapes] .current-song-title{visibility:hidden}
   .qa-workspaces button{flex:1}
   .save-status{position:absolute;right:10px;top:100%;z-index:1;max-width:calc(100vw - 20px);padding:4px 8px;background:var(--panel-2);border-radius:0 0 7px 7px;pointer-events:none}
   .save-status:empty{display:none}
+  /* Here controls start right under the header, so the message gets its own header row. */
+  body:is([data-view=queue],[data-view=preview]) .topbar{column-gap:4px}
+  body:is([data-view=queue],[data-view=preview]) .current-song-title{margin:0 4px}
+  body:is([data-view=queue],[data-view=preview]) .top-actions{display:contents}
+  body:is([data-view=queue],[data-view=preview]) .save-status{position:static;order:6;flex:1 0 100%;max-width:none;margin-top:-6px;padding:0 4px;background:none}
+  /* Leaving the note field can set the message. Keeping the row means the button
+     being tapped does not move away mid-tap. */
+  body[data-view=queue] .save-status:empty{display:block;min-height:1.3em}
 }
 @media (max-width:599px){
   .subbar{flex-wrap:wrap;gap:0 8px}

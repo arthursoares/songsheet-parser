@@ -234,6 +234,12 @@ async function loadAlbums() {
   }
 }
 
+// The song list can slide over the work. What it covers must not take focus,
+// clicks or shortcuts until the list closes; only the header and list stay live.
+function songsCoverWork() {
+  return typeof Shell === "object" && Shell.drawerMode() && Shell.drawerOpen;
+}
+
 // ---- layout focus mode ----
 // Hide the PDF-scan pane / song list to give the working pane the full width
 // (the three-pane layout gets cramped once lanes + panel are on screen).
@@ -248,6 +254,9 @@ function applyLayoutToggles() {
   layout.classList.toggle("songs-drawer", drawer && !noSongs);
   const backdrop = $("songsBackdrop");
   if (backdrop) backdrop.hidden = !drawer || noSongs;
+  // Always all three: the editor moves between panes, so it needs its own reset.
+  for (const pane of [$("pages"), document.querySelector(".layout > .col.right"), $("editor")])
+    if (pane) pane.inert = songsCoverWork();
   layout.classList.toggle("chord-review-mode", reviewing);
   layout.classList.toggle("shapes-mode", shapes);
   layout.classList.toggle("no-pages", noPages);
@@ -350,6 +359,8 @@ function handleChordWorkspaceKey(ev) {
     if (!ev.repeat) defer.click();
     return true;
   }
+  // Space opens and closes a focused menu or disclosure, however it got focus.
+  if (advance && ev.target?.closest?.("summary")) return false;
   if (key === "r" || advance) {
     if (advance && ev.target?.tagName === "BUTTON") {
       const fromKeyboard = keyboardFocus || Boolean(ev.target.matches?.(":focus-visible"));
@@ -459,7 +470,8 @@ function onKeydown(ev) {
     showShortcutDialog();
     return;
   }
-  if (handleChordWorkspaceKey(ev)) {
+  const covered = songsCoverWork();
+  if (!covered && handleChordWorkspaceKey(ev)) {
     ev.preventDefault();
     return;
   }
@@ -467,6 +479,7 @@ function onKeydown(ev) {
   if (ev.key === "\\") { ev.preventDefault(); toggleLayoutPane("pages"); return; }
   if (ev.key === "n") { ev.preventDefault(); stepSong(+1); }
   else if (ev.key === "p") { ev.preventDefault(); stepSong(-1); }
+  else if (covered) return;
   else if (ev.key === "]") { ev.preventDefault(); stepEntry(+1); }
   else if (ev.key === "[") { ev.preventDefault(); stepEntry(-1); }
   else if (ev.key === "}") { ev.preventDefault(); nextFlagged(); }

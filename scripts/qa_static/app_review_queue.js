@@ -7,6 +7,7 @@
 // - Every decision button names the exact number of chords it will change.
 // - One request at a time: busy() is true until the write AND the refresh end.
 // - An unsent correction survives errors, conflicts and leaving the queue.
+// - Only a case that is on screen can be selected from, edited or decided.
 (function initReviewQueue(root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -34,6 +35,7 @@
     detail: null, rows: [], rowCursor: null, detailToken: 0, detailError: "",
     groupId: null, index: 0, focusId: null, selected: new Set(),
     writing: false, stale: false, message: "", kind: "", caseOpen: false,
+    paused: false, // an interrupted change needs recovery before any new decision
   };
   const drafts = new Map(); // scope + group id -> unsent correction
   const songs = new Map();  // album/file/hash -> document, for surrounding bars
@@ -107,10 +109,19 @@
     const words = String(query).trim().toLowerCase().split(/\s+/).filter(Boolean);
     return groups.filter((group) => {
       if (reason && !group.reasons.includes(reason)) return false;
-      const text = [group.chord, group.voicing, group.printed, group.sample?.title].join(" ").toLowerCase();
-      return words.every((word) => text.includes(word));
+      // All words must fit one song, not be pieced together from several titles.
+      const titles = group.titles?.length ? group.titles : [group.sample?.title];
+      return titles.some((title) => {
+        const text = [group.chord, group.voicing, group.printed, title].join(" ").toLowerCase();
+        return words.every((word) => text.includes(word));
+      });
     });
   }
+
+  // The chart always shows the first song in a file.
+  const canOpen = (row) => row.song_index === 0;
+  const cannotOpenText = (row) =>
+    `This chord is in arrangement ${row.song_index + 1} of its file. The chart shows only the first, so it cannot be opened there.`;
 
   const parse = (voicing) => String(voicing || "").split(",").map((fret) => fret === "x" ? "x" : Number(fret));
 
@@ -285,8 +296,24 @@
 
   // ---------------------------------------------------------------- selection
 
+  // On narrow panes the list replaces the case, so ask the page, not the state.
+  function caseVisible() {
+    const pane = el("rqCase");
+    return !pane?.getClientRects || pane.getClientRects().length > 0;
+  }
+
+  // The song list slides over the case and closes again, so the selection stays,
+  // but nothing may be chosen, edited or decided underneath it.
+  const covered = () => typeof Shell === "object" && Boolean(Shell.drawerOpen);
+  const canAct = () => isShowing() && !covered() && caseVisible();
+
+  // A selection nobody can see must not wait for the next shortcut.
+  function dropHiddenSelection() {
+    if (!q.writing && q.selected.size && !caseVisible()) q.selected.clear();
+  }
+
   function toggle(id, on = !q.selected.has(id)) {
-    if (q.writing || !q.rows.some((row) => row.id === id)) return;
+    if (q.writing || !canAct() || !q.rows.some((row) => row.id === id)) return;
     if (on && q.selected.size >= MAX_SELECTION) {
       say(`One decision can cover at most ${MAX_SELECTION} chords.`, "error");
     } else if (on) q.selected.add(id);
@@ -295,7 +322,7 @@
   }
 
   function selectRows(rows) {
-    if (q.writing) return;
+    if (q.writing || !canAct()) return;
     q.selected = new Set(rows.slice(0, MAX_SELECTION).map((row) => row.id));
     paintSelection();
   }
@@ -305,6 +332,7 @@
   const busy = () => q.writing;
 
   function blocked() {
+    if (q.paused) return "Decisions are paused until the interrupted change is recovered.";
     if (q.writing) return "Wait for the current decision to finish.";
     if (q.loading) return "Wait for the queue to finish loading.";
     if (typeof savePromise !== "undefined" && savePromise) return "Wait for the song to finish saving.";
@@ -314,6 +342,10 @@
 
   // Returns true once the decision is stored, whatever happens to the refresh.
   async function decide(decision, change = {}) {
+    if (!canAct()) {
+      say(covered() ? "Close the song list first." : "Open a case first.", "error");
+      return false;
+    }
     const rows = selectedRows(), group = q.detail;
     if (!group) return false;
     if (!rows.length) { say("Select chords first. X selects the current one, Shift+X all shown.", "error"); return false; }
@@ -348,7 +380,14 @@
         });
       } catch (_error) { /* The reply was lost; the write may still have happened. */ }
 
-      if (result?.error) {
+      if (result?.code === "recovery_pending") {
+        // It may be partly saved, fully reversed or never started. Only the server
+        // knows which, so repeat its account and add no claim about the songs.
+        q.paused = true;
+        kind = "error";
+        note = `This decision was not confirmed. ${result.error || "The server did not say whether any song changed, so check the songs."}`;
+        await window.LibraryState?.changed?.(result.stale?.length ? result.stale : undefined);
+      } else if (result?.error) {
         kind = "error";
         note = `Nothing was saved. ${result.error}`;
         const outdated = ["stale_revision", "foreign_selection", "not_found"].includes(result.code);
@@ -394,6 +433,34 @@
     return stored;
   }
 
+  // Resume only when the server's guard is off AND no listed change is open. The
+  // list is limited, so an open change can be missing from it; the flag is not.
+  // "unreadable" says nothing about recovery, so there the flag alone decides.
+  const SETTLED = ["applied", "undone", "rolled_back", "unreadable"];
+  const BY_HAND = ["rollback_failed", "undo_rollback_failed"];
+  async function checkRecovery() {
+    if (q.writing || !q.paused) return false;
+    let history;
+    try {
+      history = await get("/api/review/history", {});
+      if (!Array.isArray(history.batches)) throw failure();
+    } catch (error) {
+      say(`Could not check: ${error.message} Decisions stay paused.`, "error");
+      return false;
+    }
+    const open = history.batches.map((batch) => batch.state).filter((name) => !SETTLED.includes(name));
+    if (history.recovery_pending || open.length) {
+      say(open.some((name) => BY_HAND.includes(name))
+        ? "A change could not be fully reversed and must be repaired by hand. Restarting the QA server will not fix it. Decisions stay paused."
+        : "The server still has a change that needs recovery. Decisions stay paused.", "error");
+      return false;
+    }
+    q.paused = false;
+    songs.clear();
+    await window.LibraryState?.changed?.();
+    return load({ note: "The server reports nothing left to recover. Check the chords, then choose them again.", kind: "ok" });
+  }
+
   function resultText(decision, result) {
     const verb = { confirm: "Approved", correct: "Corrected", defer: "Deferred", reopen: "Reopened" }[decision];
     const same = result.unchanged ? ` ${plural(result.unchanged, "chord")} already had that decision.` : "";
@@ -436,7 +503,7 @@
 
   function startEdit(prefill = {}) {
     const group = q.detail;
-    if (!group || q.writing) return;
+    if (!group || q.writing || !canAct()) return;
     const key = draftKey(group.id);
     let draft = drafts.get(key);
     if (!draft) {
@@ -569,9 +636,9 @@
 
   async function openInSong(row, view) {
     if (!row) return false;
+    if (!canOpen(row)) { say(cannotOpenText(row), "error"); return false; }
     if (q.writing) { say("Wait for the current decision to finish.", "error"); return false; }
     const go = () => {
-      if (row.song_index !== 0) return showView("bars");
       jumpToEntry({ si: row.si, bi: row.bi, ei: row.ei });
       if (view === "chordReview") toggleChordReview();
       return true;
@@ -607,6 +674,7 @@
   // showView() reports leaving, so a song still loading does not pull anyone back.
   function leave(view) {
     captureDraft();
+    if (!q.writing) q.selected.clear();
     if (opening) opening.left = view;
   }
 
@@ -685,6 +753,11 @@
       event.target.replaceWith(note);
     }, true);
     document.addEventListener("qa:history-changed", historyChanged);
+    // The pane also narrows without a window resize, when the scan is shown.
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => {
+      if (!q.selected.size || q.writing || caseVisible()) return;
+      paintSelection();
+    }).observe(root);
   }
 
   function onChange(event) {
@@ -709,6 +782,7 @@
     if ((target = hit("[data-rq-forget]"))) {
       if (q.writing) return;
       drafts.delete(target.dataset.rqForget); return paintHead(); }
+    if (hit("#rqRecheck")) return checkRecovery();
     if (hit("#rqEditButton")) return startEdit();
     if (hit("#rqCancel")) return cancelEdit();
     if (hit("#rqApply")) return sendCorrection();
@@ -770,7 +844,8 @@
     }
     const scan = scanText(q.data, q.scope);
     if (scan) notes.push(scan);
-    el("rqNotes").innerHTML = notes.map((note) => `<p>${esc(note)}</p>`).join("") + strandedDrafts().map(([key, draft]) =>
+    const paused = !q.paused ? "" : `<p class="rq-paused">Decisions are paused until the server has recovered an interrupted change. Restarting the QA server recovers some changes; others must be repaired by hand. <button type="button" id="rqRecheck"${q.writing ? " disabled" : ""}>Check again</button></p>`;
+    el("rqNotes").innerHTML = paused + notes.map((note) => `<p>${esc(note)}</p>`).join("") + strandedDrafts().map(([key, draft]) =>
       `<p class="rq-stranded">Unsent correction kept: ${esc(draft.base.chord)} to ${esc(draft.chord)}${draft.raw ?? draft.voicing ? `, ${esc(draft.raw ?? draft.voicing)}` : ""}. Its chords are not in this list. <button type="button" class="rq-quiet" data-rq-forget="${esc(key)}">Discard it</button></p>`).join("");
   }
 
@@ -874,6 +949,7 @@
   // Selection changes touch only state, never the images or keyboard focus.
   function paintSelection() {
     if (!el("rqList")) return;
+    dropHiddenSelection();
     paintHead();
     const group = q.detail, rows = selectedRows(), off = q.writing || q.loading;
     el("reviewQueue").setAttribute("aria-busy", String(off));
@@ -908,7 +984,7 @@
       const offered = decision === "printed" ? canUsePrinted(group)
         : decision === "reopen" ? group.statuses.deferred + group.statuses.reviewed > 0 : true;
       button.hidden = !offered || editing;
-      button.disabled = off || !count;
+      button.disabled = off || q.paused || !count;
       button.classList.toggle("rq-primary", decision === (canUsePrinted(group) ? "printed" : "confirm"));
       button.innerHTML = `${esc(actionLabel(decision, count, group))} <kbd>${keys[decision]}</kbd>`;
     }
@@ -916,7 +992,7 @@
     el("rqEditButton").disabled = off;
     el("rqApply").hidden = el("rqCancel").hidden = !editing;
     el("rqApply").textContent = actionLabel("correct", rows.length, group);
-    el("rqApply").disabled = off || !rows.length;
+    el("rqApply").disabled = off || q.paused || !rows.length;
     el("rqCancel").disabled = off;
   }
 
@@ -951,8 +1027,8 @@
     }
     context.innerHTML = `<div class="rq-place"><b>${esc(row.title)}</b> ${esc(place(row))}${row.page ? `, page ${row.page}` : ""}</div>
       <div id="rqBars" class="rq-bars"></div>
-      <div class="rq-links"><button type="button" class="rq-quiet" data-rq-open="bars">Open in chart</button>${row.song_index === 0
-        ? '<button type="button" class="rq-quiet" data-rq-open="chordReview">Step through from here</button>' : ""}</div>`;
+      ${canOpen(row) ? `<div class="rq-links"><button type="button" class="rq-quiet" data-rq-open="bars">Open in chart</button><button type="button" class="rq-quiet" data-rq-open="chordReview">Step through from here</button></div>`
+        : `<p class="rq-place">${esc(cannotOpenText(row))}</p>`}`;
     paintBars(row);
   }
 
@@ -1025,7 +1101,7 @@
   // Fills the name only. Sending it stays a separate, counted decision.
   function fillName(index) {
     const draft = editor && drafts.get(editor.key), name = draft && suggestions(draft.voicing)[index];
-    if (!name || q.writing) return false;
+    if (!name || q.writing || !canAct()) return false;
     editor.input.value = name;
     captureDraft();
     paintNames();
@@ -1069,6 +1145,11 @@
     if (command || event.altKey) return;
     if (key === "?" || key === "/") return take(() => showShortcutDialog());
     if (key === "\\") return take(() => { if (q.scope === "song") toggleLayoutPane("pages"); });
+    if (covered()) return; // Changing case underneath would also drop the selection.
+    if (/^[1-4hlxears]$|^arrow(left|right)$/.test(key) && !caseVisible()) {
+      if (/^[xears]$/.test(key)) take(() => say("Open a case first."));
+      return;
+    }
     if (/^[1-4]$/.test(key)) { if (editor) take(() => fillName(Number(key) - 1)); return; }
     // Moving may repeat while a key is held; decisions never do.
     if (["j", "arrowdown", "k", "arrowup"].includes(key)) {
@@ -1095,6 +1176,6 @@
     // For tests.
     _state: q, _drafts: drafts,
     affected, actionLabel, evidenceText, selectionWarnings, scanText, filterGroups, draftChange,
-    load, openCase, toggle, selectRows, decide, usePrinted, startEdit, sendCorrection, fillName, onChange, openInSong, historyChanged, setScope, setStatus,
+    load, openCase, toggle, selectRows, decide, usePrinted, startEdit, sendCorrection, fillName, onChange, openInSong, checkRecovery, closeCase, historyChanged, setScope, setStatus,
   };
 });

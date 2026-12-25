@@ -12,6 +12,7 @@ import os
 import stat
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -267,13 +268,20 @@ def _history_rows(root: Path, window: list[tuple[int, Path, dict]], writable: bo
 
 
 def review_history(
-    root: Path, history: Path, write_lock, *, limit: int = DEFAULT_LIMIT, writable: bool = True
+    root: Path,
+    history: Path,
+    write_lock,
+    *,
+    limit: int = DEFAULT_LIMIT,
+    writable: Callable[[], bool] = lambda: True,
 ) -> dict:
     """List recent batches newest first, with what must be undone before each.
 
     ``blocked_by`` names newer applied batches that changed the same songs,
     newest first. An applied batch that is neither undoable nor blocked has a
-    song that changed elsewhere, or ``writable`` is false.
+    song that changed elsewhere, or ``writable()``, asked under the lock, is
+    false. Only then does the result carry ``recovery_pending``: the batch that
+    needs recovery may be outside the listed window.
     """
     root, history = Path(root), Path(history)
     limit = max(1, min(limit, MAX_LIMIT))
@@ -285,6 +293,8 @@ def review_history(
             window = _load_window(batches[:limit], None)
             # A batch saved in between is not cached yet: warm it, then look again.
             if len(window) >= len(warmed) or attempt == 2:
-                rows = _history_rows(root, window, writable)
-                return {"batches": rows, "truncated": len(batches) > len(rows)}
+                can_write = writable()
+                rows = _history_rows(root, window, can_write)
+                result = {"batches": rows, "truncated": len(batches) > len(rows)}
+                return result if can_write else {**result, "recovery_pending": True}
     raise AssertionError("unreachable")

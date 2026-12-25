@@ -79,7 +79,7 @@ function harness({ split = false, savedDoc = null, storage = new Map() } = {}) {
     doc: savedDoc || { songs: [{ sections: [{ bars: split ? [original.slice(0, 3), original.slice(3)] : [original] }] }] },
   };
   const song = () => state.doc.songs[0];
-  const chips = () => song().sections.flatMap((sec, si) =>
+  const chips = () => (state.doc ? song().sections : []).flatMap((sec, si) =>
     sec.bars.flatMap((bar, bi) => bar.map((_entry, ei) => get(`chip:${si}:${bi}:${ei}`))));
   get("bars").querySelector = (selector) => selector === ".chip.sel"
     ? chips().find((chip) => chip.classList.contains("sel"))
@@ -133,7 +133,7 @@ function harness({ split = false, savedDoc = null, storage = new Map() } = {}) {
   return {
     get chips() { return chips(); },
     get entries() { return song().sections.flatMap((s) => s.bars.flat()); },
-    state, get, song,
+    state, get, song, context,
     rejectDiscard: () => { discardDraft = false; },
     addBarAfter: (si, bi) => context.addBarAfter(si, bi),
     addBarBefore: (si, bi) => context.addBarBefore(si, bi),
@@ -805,4 +805,155 @@ test("Space after pointer-clicked buttons blurs and advances, while Tab-focused 
   bars.get("edDeferReview").click();
   assert.equal(bars.get("edDeferReview").blurCount, 1);
   assert.equal(bars.entries[0].chord_review.status, "deferred");
+});
+
+// Dictionary's documented guard: false now, then one resume after Apply or Discard.
+function openDictWithDraft(app) {
+  const guard = { pending: null };
+  app.context.window.DraftGuard = {
+    confirmLeave(resume) {
+      if (guard.settled) return true;
+      guard.pending = resume;
+      return false;
+    },
+  };
+  app.context.renderDict = () => {};
+  app.context.showView("bars");
+  app.context.showView("dict");
+  guard.settle = () => { guard.settled = true; guard.pending(); };
+  return guard;
+}
+
+for (const choice of ["Discard", "Apply"]) {
+  test(`${choice} in the Dictionary draft dialog opens a fully drawn chord review`, () => {
+    const app = harness();
+    const guard = openDictWithDraft(app);
+    app.state.sel = { si: 0, bi: 0, ei: 2 };
+    for (const id of ["chordReviewName", "chordReviewCurrent"]) app.get(id).textContent = "";
+    app.context.toggleChordReview();
+    assert.equal(app.state.activeView, "dict");
+    assert.deepEqual({ ...app.state.sel }, { si: 0, bi: 0, ei: 2 }, "a pending dialog keeps the selection");
+    if (choice === "Apply") app.entries[2].chord = "Dm7";
+    guard.settle();
+    assert.equal(app.state.activeView, "chordReview");
+    assert.equal(app.get("chordReviewName").textContent, choice === "Apply" ? "Dm7" : "Dm");
+    assert.equal(app.get("chordReviewCurrent").textContent, "No fingering");
+    assert.equal(app.get("chordReviewContent").hidden, false);
+    app.key(" ");
+    assert.equal(app.entries[2].chord_review.status, "reviewed");
+    assert.equal(app.entries[0].chord_review, undefined);
+  });
+}
+
+test("entering review from a chord that Dictionary removed still draws a chord", () => {
+  const app = harness();
+  const guard = openDictWithDraft(app);
+  app.state.sel = { si: 0, bi: 0, ei: 3 };
+  app.context.toggleChordReview();
+  app.song().sections[0].bars[0].pop();
+  app.get("chordReviewName").textContent = "";
+  guard.settle();
+  assert.equal(app.get("chordReviewName").textContent, "C");
+});
+
+test("decisions refuse a chord the panel has not shown, then work once it is drawn", () => {
+  const stale = {
+    "replaced document": (app) => { app.state.doc = structuredClone(app.state.doc); },
+    "changed fingering": (app) => { app.entries[0].voicing = "x,3,5,5,5,3"; },
+    "changed printed fingering": (app) => { app.entries[0].voicing_printed = "x,3,5,5,5,3"; },
+    "moved chord": (app) => { app.song().sections[0].bars[0].unshift({ chord: "Eb" }); },
+  };
+  for (const [name, change] of Object.entries(stale)) {
+    for (const key of [" ", "r", "a", "s"]) {
+      const app = harness();
+      change(app);
+      assert.equal(app.key(key), true);
+      assert.equal(app.dirty(), false, `${name}: ${key}`);
+      assert.ok(app.entries.every((entry) => !entry.chord_review), `${name}: ${key}`);
+      assert.match(app.get("chordReviewMessage").textContent, /Check this chord/);
+      assert.equal(app.get("chordReviewName").textContent, app.entries[0].chord);
+      app.key("s");
+      assert.equal(app.entries[0].chord_review.status, "deferred");
+    }
+  }
+});
+
+test("Mark song done refuses a document the panel has not shown", async () => {
+  const app = harness();
+  app.context.save = () => assert.fail("must not save");
+  app.state.doc = structuredClone(app.state.doc);
+  await app.context.finishChordReview();
+  assert.equal(app.dirty(), false);
+  assert.equal(app.state.doc.document?.status, undefined);
+});
+
+test("reloading the open song in chord review draws the reloaded chord", async () => {
+  const app = harness();
+  const { context } = app;
+  vm.runInContext(readFileSync(join(__dirname, "../../scripts/qa_static/app_songs.js"), "utf8"), context);
+  const reloaded = structuredClone(app.state.doc);
+  reloaded.songs[0].sections[0].bars[0][0] = { chord: "Cmaj7", voicing: "x,3,2,0,0,0" };
+  Object.assign(context, {
+    api: async () => reloaded, albums: [], undoStack: [], redoStack: [],
+    songKey: () => "", syncNote() {}, renderProvenance() {}, renderPages() {}, updateProgress() {}, renderSongList() {},
+  });
+  context.window.ChordNaming.setKeyTonic = () => {};
+  app.state.dictSel = new Set();
+  app.get("albumSel").value = "album";
+  app.get("songSel").value = "song.json";
+  await context.loadSong({ view: "chordReview" });
+  assert.equal(app.state.activeView, "chordReview");
+  assert.equal(app.get("chordReviewName").textContent, "Cmaj7");
+  assert.equal(app.get("chordReviewCurrent").textContent, "x,3,2,0,0,0");
+  app.key(" ");
+  assert.equal(app.entries[0].chord_review.snapshot.chord, "Cmaj7");
+});
+
+test("Space on a menu summary keeps its native toggle in Chord Review and Bars", () => {
+  const summary = { tagName: "SUMMARY", matches: () => false, closest: (selector) => /summary/.test(selector) ? summary : null };
+  for (const view of ["chordReview", "bars"]) {
+    const app = harness();
+    app.state.activeView = view;
+    if (view === "bars") app.key("l");
+    for (const repeat of [false, true]) {
+      assert.equal(app.key(" ", { code: "Space", target: summary, repeat }), false);
+    }
+    assert.equal(app.dirty(), false);
+    assert.equal(app.entries[0].chord_review, undefined);
+    assert.equal(app.key(" ", { code: "Space" }), true);
+    assert.equal(app.entries[0].chord_review.status, "reviewed");
+  }
+});
+
+test("the open song list blocks reviewing underneath it, in Chord by chord and Chart", () => {
+  for (const view of ["chordReview", "bars"]) {
+    const app = harness();
+    app.state.activeView = view;
+    if (view === "bars") app.open(0, 0, 0);
+    app.context.Shell = { drawerOpen: true, drawerMode: () => true, singlePane: () => false, workspaceOf: () => "song" };
+    const before = JSON.stringify(app.state.doc), focused = app.focused();
+    for (const key of [" ", "r", "a", "s", "1", "e", "h", "l", "j", "k", "ArrowRight", "ArrowDown", "]", "[", "}", "{"])
+      assert.equal(app.key(key), false, `${view}: ${key} is left to the song list`);
+    if (view === "bars") for (const key of ["H", "J", "K", "L"]) app.key(key, { shiftKey: true });
+    assert.equal(JSON.stringify(app.state.doc), before);
+    assert.equal(app.undoCount(), 0);
+    assert.equal(app.focused(), focused);
+    app.context.Shell.drawerOpen = false;
+    app.key("r");
+    assert.equal(app.entries[0].chord_review?.status, "reviewed", `${view} works again once it closes`);
+  }
+});
+
+test("panes under the song list are inert only while it covers them", () => {
+  const app = harness();
+  const right = {};
+  app.context.document.querySelector = (selector) => selector.includes(".col.right") ? right : app.get("layout");
+  const Shell = app.context.Shell = { drawerOpen: true, drawerMode: () => true, singlePane: () => false, workspaceOf: () => "review" };
+  const inert = () => { app.context.applyLayoutToggles(); return [app.get("pages").inert, right.inert, app.get("editor").inert]; };
+  assert.deepEqual(inert(), [true, true, true]);
+  Shell.drawerOpen = false;
+  assert.deepEqual(inert(), [false, false, false]);
+  Shell.drawerOpen = true;
+  Shell.drawerMode = () => false; // Beside the work on a wide Chart, not over it.
+  assert.deepEqual(inert(), [false, false, false]);
 });

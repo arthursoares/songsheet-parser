@@ -242,7 +242,7 @@ body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;f
 .pvctl{display:flex;gap:10px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
 .pv-exports{position:relative}
 .pv-exports summary{cursor:pointer;padding:6px;border:1px solid var(--border);border-radius:6px}
-.pv-export-menu{position:absolute;top:100%;left:0;z-index:5;display:grid;gap:5px;min-width:150px;padding:8px;background:var(--panel);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 12px #0005}
+.pv-export-menu{position:absolute;top:100%;right:0;z-index:5;display:grid;gap:5px;min-width:150px;padding:8px;background:var(--panel);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 12px #0005}
 #pvExportMsg[data-kind=error],#pvPreviewMsg[data-kind=error]{color:var(--bad)}
 #previewFrame{transition:opacity .15s}
 /* Classic Songbook page layout sliders */
@@ -252,15 +252,31 @@ body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;f
 .pv-layout-item output{font-variant-numeric:tabular-nums;text-align:right}
 .pv-layout-item input{grid-column:1/-1;width:100%;min-width:0;height:24px;margin:0;cursor:pointer;touch-action:pan-y}
 .pv-layout-item input:focus-visible{outline-offset:-1px;border-radius:4px}
-@media (max-width:760px){
-  .pv-layout{grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:4px 14px;padding:8px 10px}
-  .pv-layout-item input{height:32px}
-  #pvLayoutReset{grid-area:1/3/3/4;min-height:44px;padding:5px 8px}
+@container (max-width:599px){
+  .pv-layout{grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:4px 10px;align-items:end;padding:8px}
+  .pv-layout-item{column-gap:3px}
+  #pvLayoutReset{grid-area:1/3/3/4;align-self:center;min-height:44px;padding:5px 6px}
 }
 .cmctl{display:flex;gap:10px;align-items:center;margin-bottom:8px}
 #preview{display:flex;flex-direction:column}#preview.hidden{display:none}
 #preview>.pvctl,#json>.row{flex:0 0 auto}
-.cmsplit{display:flex;gap:8px;flex:1;min-height:0}
+/* The chart always keeps a readable height; past that the whole pane scrolls. */
+.cmsplit{display:flex;gap:8px;flex:1 0 160px;min-height:160px}
+/* Empty messages stay in place for screen readers without taking up toolbar space. */
+.pvctl>.muted:empty{position:absolute}
+#pvLayoutToggle{display:none}
+/* Phones and short windows: the chart comes first, the sliders open on request. */
+@media (max-width:760px),(max-height:560px){
+  body[data-view=preview] .col.right{padding:8px 10px}
+  .pvctl{gap:6px 8px}
+  .pvctl .spacer{display:none}
+  .pvctl .tab{padding:5px 9px}
+  #pvLayoutToggle{display:inline-block}
+  #pvLayoutToggle[aria-expanded=true]{border-color:var(--accent);color:var(--text)}
+  .pv-layout:not(.open){display:none}
+  .pv-layout-item input{height:28px}
+}
+@media (max-height:560px){.pv-export-menu{grid-template-columns:auto auto;width:max-content}#pvExportAlbum{grid-column:1/-1}}
 #cmSource{width:42%;height:100%;box-sizing:border-box;background:var(--bg-deep);color:#cfe3d8;border:1px solid var(--border);border-radius:8px;padding:10px;font:12px/1.55 ui-monospace,monospace;resize:none;white-space:pre;tab-size:2}
 #cmSource.hidden{display:none}
 #json{display:flex;flex-direction:column}

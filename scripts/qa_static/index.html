@@ -362,6 +362,7 @@
           </select>
         </label>
         <label><input type="checkbox" id="pvSource"> source</label>
+        <button type="button" id="pvLayoutToggle" class="tab" aria-expanded="false" aria-controls="pvLayout" hidden>Layout</button>
         <span class="spacer"></span>
         <button type="button" id="pvExportPdf" class="tab">Print / Save PDF</button>
         <details class="pv-exports"><summary>Export ▾</summary><div class="pv-export-menu">
@@ -369,8 +370,8 @@
           <button type="button" id="pvExportHtml" class="tab">HTML</button>
           <button type="button" id="pvExportChordmark" class="tab">.chordmark</button>
           <button type="button" id="pvExportChordpro" class="tab">ChordPro</button>
+          <button type="button" id="pvExportAlbum" class="tab" title="Prints saved files as a Lead Sheet songbook; unsaved edits and the selected song style are not included.">Album PDF (saved files)</button>
         </div></details>
-        <button type="button" id="pvExportAlbum" class="tab" title="Prints saved files as a Lead Sheet songbook; unsaved edits and the selected song style are not included.">Album PDF (saved files)</button>
         <span id="pvExportMsg" class="muted" role="status"></span>
         <button type="button" id="pvDismissMsg" class="tab" hidden aria-label="Dismiss export message">Dismiss</button>
         <span id="pvPreviewMsg" class="muted" role="status"></span>

@@ -5,11 +5,13 @@ import io
 import json
 import re
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 from extraction_provenance import file_sha256
+from qa_shape_edits import RecoveryRequiredError, ShapeEditError
 
 CACHE_ROOT = Path(__file__).resolve().parent.parent / ".local" / "shapes"
 PAGE_SIZE = 60
@@ -35,19 +37,40 @@ def recovery_problem(root):
     return _RECOVERY_ERRORS.get(root.resolve())
 
 
+def _check_recovered(root):
+    if problem := recovery_problem(root):
+        raise RecoveryRequiredError(f"Resolve the interrupted Shapes batch first. {problem}")
+
+
+@contextmanager
+def batch_write(root, write_lock):
+    """Hold the writer lock for one batch or undo, unless recovery is pending.
+
+    The check repeats inside the lock because a request may have waited behind
+    the batch that failed. Such a failure is noted before the lock is released.
+    """
+    with write_lock:
+        _check_recovered(root)
+        try:
+            yield
+        except RecoveryRequiredError as exc:
+            _RECOVERY_ERRORS[root.resolve()] = str(exc)
+            raise
+
+
 def _track_edited_files(root, result):
     _EDITED_FILES.update((root.resolve(), row["album"], row["file"]) for row in result["files"])
     return result
 
 
 def recover_library(root, write_lock):
-    from qa_shape_edits import ShapeEditError, recover_shape_batches
+    from qa_shape_edits import recover_shape_batches
 
     key = root.resolve()
     with write_lock:
         try:
             result = recover_shape_batches(root, _cache_path(root) / "batches")
-        except ShapeEditError as exc:
+        except (OSError, ShapeEditError) as exc:
             _RECOVERY_ERRORS[key] = str(exc)
             return f"Shapes batch recovery needs attention: {exc}"
         _RECOVERY_ERRORS.pop(key, None)
@@ -304,7 +327,6 @@ def _entry(index, params):
 def handle_shapes(method, parts, req, pdf_dir, write_lock, pdf_lock):
     """Serve an index for this library or change explicitly selected chart entries."""
     from qa_shape_edits import (
-        ShapeEditError,
         apply_shape_batch,
         exclude_shape_batch,
         latest_shape_corrections,
@@ -313,13 +335,10 @@ def handle_shapes(method, parts, req, pdf_dir, write_lock, pdf_lock):
 
     history = _cache_path(req.root) / "batches"
     try:
-        recovery_error = recovery_problem(req.root)
-        if method == "POST" and recovery_error:
-            return _json(
-                409, {"error": f"Resolve the interrupted Shapes batch first. {recovery_error}"}
-            )
+        if method == "POST":
+            _check_recovered(req.root)
         if method == "POST" and len(parts) == 3 and parts[0] == "batch" and parts[2] == "undo":
-            with write_lock:
+            with batch_write(req.root, write_lock):
                 result = undo_shape_batch(req.root, history, parts[1])
                 return _json(200, _track_edited_files(req.root, result))
         if pdf_dir is None or not pdf_dir.is_dir():
@@ -350,7 +369,7 @@ def handle_shapes(method, parts, req, pdf_dir, write_lock, pdf_lock):
             if any(not isinstance(value, str) for value in selected):
                 return _json(400, {"error": "Invalid occurrence identifiers."})
             if parts[1] == "exclude":
-                with write_lock:
+                with batch_write(req.root, write_lock):
                     result = exclude_shape_batch(req.root, history, group, selected)
                     return _json(200, _track_edited_files(req.root, result))
             if "voicing" in payload and not isinstance(payload["voicing"], str):
@@ -369,11 +388,13 @@ def handle_shapes(method, parts, req, pdf_dir, write_lock, pdf_lock):
             )
             if isinstance(voicing, str):
                 check_shape_names(names, voicing, explicit=name is not None)
-            with write_lock:
+            with batch_write(req.root, write_lock):
                 result = apply_shape_batch(
                     req.root, history, group, selected, voicing=voicing, chord=name
                 )
                 return _json(200, _track_edited_files(req.root, result))
+    except RecoveryRequiredError as exc:
+        return _json(409, {"error": str(exc), "code": "recovery_pending"})
     except (ShapeEditError, ValueError) as exc:
         return _json(409, {"error": str(exc)})
     except (OSError, RuntimeError, SystemExit):

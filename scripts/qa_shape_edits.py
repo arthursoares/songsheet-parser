@@ -29,6 +29,14 @@ class ShapeEditError(ValueError):
     """A requested shape edit is invalid, stale, or unsafe to recover."""
 
 
+class RecoveryRequiredError(ShapeEditError):
+    """A failed batch left songs or its journal unresolved.
+
+    Callers must refuse every later library write, starting before they release
+    the writer lock: another edit could make the saved snapshots unusable.
+    """
+
+
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 MAX_CHORD = 64
 MAX_VOICING = len("24,24,24,24,24,24")
@@ -218,6 +226,18 @@ def _set_state(batch_dir: Path, state: str, *, create: bool = False) -> None:
     _write_private(batch_dir / "state.json", _state_payload(state), overwrite=not create)
 
 
+def _recorded_state(batch_dir: Path, state: str) -> bool:
+    """Record ``state``; an error is harmless if the journal already says so."""
+    try:
+        _set_state(batch_dir, state)
+        return True
+    except Exception:  # noqa: BLE001 - judge by what the journal actually says
+        try:
+            return json.loads((batch_dir / "state.json").read_bytes()) == {"state": state}
+        except (OSError, ValueError):
+            return False
+
+
 def _current_digest(path: Path) -> str:
     try:
         return _sha256(path.read_bytes())
@@ -239,8 +259,8 @@ def _guarded_restore(records: list[dict], *, restore: str, expected: str) -> lis
             publish_bytes(path, record[restore], overwrite=True)
             if _current_digest(path) != record[f"{restore}_sha256"]:
                 failures.append(f"{record['album']}/{record['file']}: verification failed")
-        except (OSError, ShapeEditError) as exc:
-            failures.append(f"{record['album']}/{record['file']}: {exc}")
+        except Exception:  # noqa: BLE001 - keep restoring the other songs
+            failures.append(f"{record['album']}/{record['file']}: could not be restored")
     return failures
 
 
@@ -479,6 +499,10 @@ def _publish_batch(
     batch_dir = history / batch_id
     try:
         batch_dir.mkdir(mode=0o700)
+    except OSError as exc:
+        # Not ours: an existing directory is another batch's history.
+        raise ShapeEditError(f"could not prepare batch history: {exc}") from exc
+    try:
         _write_private(
             batch_dir / "manifest.json",
             _manifest_payload(manifest),
@@ -490,7 +514,16 @@ def _publish_batch(
                 json.dumps(shape, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"),
             )
         _set_state(batch_dir, "prepared", create=True)
-    except (OSError, ValueError) as exc:
+    except Exception as exc:
+        # The marker may exist even though writing it reported an error. No song
+        # was touched, so remove it rather than leave an interrupted batch.
+        try:
+            (batch_dir / "state.json").unlink(missing_ok=True)
+        except OSError:
+            raise RecoveryRequiredError(
+                "A change stopped before any song was written, but its unfinished history "
+                "record could not be removed. Saving is paused until it is recovered."
+            ) from exc
         raise ShapeEditError(f"could not prepare batch history: {exc}") from exc
 
     written = []
@@ -507,14 +540,20 @@ def _publish_batch(
                     f"song write did not match prepared batch: {record['album']}/{record['file']}"
                 )
         _set_state(batch_dir, "applied")
-    except (OSError, ValueError) as exc:
+    except Exception as exc:
         failures = _guarded_restore(written, restore="before", expected="after")
-        try:
-            _set_state(batch_dir, "rollback_failed" if failures else "rolled_back")
-        except (OSError, ValueError):
-            failures.append("could not record rollback state")
-        suffix = f"; rollback problems: {'; '.join(failures)}" if failures else ""
-        raise ShapeEditError(f"shape batch was not applied: {exc}{suffix}") from exc
+        recorded = _recorded_state(batch_dir, "rollback_failed" if failures else "rolled_back")
+        if failures:
+            raise RecoveryRequiredError(
+                "A change failed while saving and could not be fully reversed. Some songs may "
+                f"still contain it: {'; '.join(failures)}. Saving is paused until this is recovered."
+            ) from exc
+        if not recorded:
+            raise RecoveryRequiredError(
+                "A change failed while saving. Its edits were reversed in every song, but that "
+                "could not be recorded. Saving is paused until this is recovered."
+            ) from exc
+        raise ShapeEditError(f"shape batch was not applied: {exc}") from exc
 
     return _result(batch_id, records, songs, entries)
 
@@ -853,14 +892,21 @@ def undo_shape_batch(root: Path, history: Path, batch_id: str) -> dict:
                     f"undo write did not match history: {record['album']}/{record['file']}"
                 )
         _set_state(batch_dir, "undone")
-    except (OSError, ValueError) as exc:
+    except Exception as exc:
         failures = _guarded_restore(reverted, restore="after", expected="before")
-        try:
-            _set_state(batch_dir, "undo_rollback_failed" if failures else "applied")
-        except (OSError, ValueError):
-            failures.append("could not record undo rollback state")
-        suffix = f"; rollback problems: {'; '.join(failures)}" if failures else ""
-        raise ShapeEditError(f"shape batch was not undone: {exc}{suffix}") from exc
+        recorded = _recorded_state(batch_dir, "undo_rollback_failed" if failures else "applied")
+        if failures:
+            raise RecoveryRequiredError(
+                "An undo failed part-way and could not be fully reversed. Some songs may already "
+                f"be undone while others are not: {'; '.join(failures)}. "
+                "Saving is paused until this is recovered."
+            ) from exc
+        if not recorded:
+            raise RecoveryRequiredError(
+                "An undo failed. Its songs still contain the change, but that could not be "
+                "recorded. Saving is paused until this is recovered."
+            ) from exc
+        raise ShapeEditError(f"shape batch was not undone: {exc}") from exc
 
     return {
         "ok": True,

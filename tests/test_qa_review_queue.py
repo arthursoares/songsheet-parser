@@ -581,6 +581,285 @@ def test_failed_write_rolls_back_and_interrupted_decision_recovers(library, monk
     assert (status, body["code"]) == (409, "recovery_pending")
 
 
+def _fail_publishing(monkeypatch, should_fail):
+    """Fail journal, restore and undo writes for which ``should_fail(path)`` is true."""
+    publish = edits.publish_bytes
+
+    def flaky(path, payload, **kwargs):
+        if should_fail(path):
+            raise OSError(f"injected failure: {path}")
+        publish(path, payload, **kwargs)
+
+    monkeypatch.setattr(edits, "publish_bytes", flaky)
+
+
+def _fail_saving(monkeypatch, name):
+    save = edits.save_document
+
+    def flaky(path, *args, **kwargs):
+        if path.name == name:
+            raise OSError("injected failure")
+        save(path, *args, **kwargs)
+
+    monkeypatch.setattr(edits, "save_document", flaky)
+
+
+def _write_requests(root, batch_id="shape-" + "0" * 32):
+    """One request for every route that writes songs."""
+    path = root / "album" / "a.json"
+    song = "/api/song/album/a.json"
+    return {
+        "song": lambda: _call(root, "POST", song, load_document(path), revision=file_sha256(path)),
+        "song without revision": lambda: _call(root, "POST", song, load_document(path)),
+        "review": lambda: _decide(
+            root, _first(root, status="all"), "defer", scope={"status": "all"}
+        ),
+        "undo": lambda: _call(root, "POST", f"/api/shapes/batch/{batch_id}/undo", {}),
+        "apply": lambda: _call(root, "POST", "/api/shapes/group/apply", {"selected": ["x"]}),
+        "exclude": lambda: _call(root, "POST", "/api/shapes/group/exclude", {"selected": ["x"]}),
+    }
+
+
+def _assert_all_writes_blocked(root, batch_id="shape-" + "0" * 32):
+    before = _bytes(root)
+    for name, send in _write_requests(root, batch_id).items():
+        status, body = send()
+        assert (status, body.get("code")) == (409, "recovery_pending"), (name, body)
+    assert _bytes(root) == before
+    status, history = _call(root, "GET", "/api/review/history")
+    assert status == 200 and not any(row["undoable"] for row in history["batches"])
+
+
+def test_incomplete_rollback_is_reported_and_blocks_every_later_write(library, monkeypatch):
+    first, second = (_write(library, name, _entry()) for name in "ab")
+    before = _bytes(library)
+    detail = _first(library)
+    with monkeypatch.context() as patch:
+        _fail_saving(patch, "b.json")
+        _fail_publishing(patch, lambda path: path == first)
+        status, body = _decide(library, detail, "confirm")
+
+    assert (status, body["code"]) == (409, "recovery_pending")
+    assert "Some songs may still contain it: album/a.json" in body["error"]
+    assert str(library) not in body["error"]
+    assert first.read_bytes() != before[first] and second.read_bytes() == before[second]
+    _assert_all_writes_blocked(library)
+    # A restart must not guess about a rollback that is recorded as failed.
+    assert "manual recovery" in routes.recover_library(library, server._SONG_WRITE_LOCK)
+    _assert_all_writes_blocked(library)
+
+
+def test_unrecorded_rollback_blocks_writes_until_safe_recovery(library, monkeypatch):
+    for name in "ab":
+        _write(library, name, _entry())
+    before = _bytes(library)
+    detail = _first(library)
+    with monkeypatch.context() as patch:
+        _fail_saving(patch, "b.json")
+        # Creating "prepared" works; recording the rollback does not.
+        _fail_publishing(patch, lambda path: path.name == "state.json" and path.exists())
+        status, body = _decide(library, detail, "confirm")
+        assert (status, body["code"]) == (409, "recovery_pending")
+        assert "reversed in every song" in body["error"]
+        assert _bytes(library) == before
+        _assert_all_writes_blocked(library)
+        # Recovery that cannot be recorded either must keep the guard.
+        assert "needs attention" in routes.recover_library(library, server._SONG_WRITE_LOCK)
+        _assert_all_writes_blocked(library)
+
+    assert "Recovered 1" in routes.recover_library(library, server._SONG_WRITE_LOCK)
+    assert _bytes(library) == before
+    assert _decide(library, _first(library), "confirm")[0] == 200
+
+
+def test_incomplete_undo_is_reported_and_blocks_every_later_write(library, monkeypatch):
+    first, second = (_write(library, name, _entry()) for name in "ab")
+    before = _bytes(library)
+    batch_id = _decide(library, _first(library), "confirm")[1]["batch_id"]
+    after = _bytes(library)
+    song_writes = []
+
+    def after_first_song(path):
+        if path in after:
+            song_writes.append(path)
+        return path in after and len(song_writes) > 1
+
+    with monkeypatch.context() as patch:
+        _fail_publishing(patch, after_first_song)
+        status, body = _write_requests(library, batch_id)["undo"]()
+
+    assert song_writes == [first, second, first]
+    assert (status, body["code"]) == (409, "recovery_pending")
+    assert "Some songs may already be undone while others are not: album/a.json" in body["error"]
+    assert _bytes(library) == {first: before[first], second: after[second]}
+    _assert_all_writes_blocked(library, batch_id)
+
+
+def test_reversed_undo_stays_usable_unless_it_cannot_be_recorded(library, monkeypatch):
+    for name in "ab":
+        _write(library, name, _entry())
+    before = _bytes(library)
+    batch_id = _decide(library, _first(library), "confirm")[1]["batch_id"]
+    after = _bytes(library)
+    undo = _write_requests(library, batch_id)["undo"]
+    state = _history(library) / batch_id / "state.json"
+
+    with monkeypatch.context() as patch:
+        _fail_publishing(patch, lambda path: path.name == "b.json")
+        status, body = undo()
+    assert status == 409 and "code" not in body and "was not undone" in body["error"]
+    assert _bytes(library) == after and json.loads(state.read_text()) == {"state": "applied"}
+
+    # Nothing started: the journal still correctly says the batch is applied.
+    with monkeypatch.context() as patch:
+        _fail_publishing(patch, lambda path: path == state)
+        status, body = undo()
+    assert status == 409 and "code" not in body
+    assert _bytes(library) == after
+
+    with monkeypatch.context() as patch:
+        _fail_publishing(
+            patch,
+            lambda path: path.name == "b.json" or path == state and "undoing" in state.read_text(),
+        )
+        status, body = undo()
+    assert (status, body["code"]) == (409, "recovery_pending")
+    assert "still contain the change" in body["error"]
+    assert _bytes(library) == after
+    _assert_all_writes_blocked(library, batch_id)
+    assert "Recovered 1" in routes.recover_library(library, server._SONG_WRITE_LOCK)
+    assert _bytes(library) == before
+    assert _decide(library, _first(library), "defer")[0] == 200
+
+
+@pytest.mark.parametrize("removable", [True, False])
+def test_failed_preparation_never_leaves_an_armed_batch(library, monkeypatch, removable):
+    _write(library, "a", _entry())
+    before = _bytes(library)
+    detail = _first(library)
+    chmod, unlink = edits.os.chmod, type(library).unlink
+
+    def fail_chmod(path, mode):
+        if getattr(path, "name", "") == "state.json":
+            raise OSError("injected failure")
+        chmod(path, mode)
+
+    def fail_unlink(path, **kwargs):
+        if path.name == "state.json":
+            raise OSError("injected failure")
+        unlink(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(edits.os, "chmod", fail_chmod)
+        if not removable:
+            patch.setattr(type(library), "unlink", fail_unlink)
+        status, body = _decide(library, detail, "confirm")
+
+    assert _bytes(library) == before
+    assert status == 409
+    if removable:
+        assert body["code"] == "conflict" and not list(_history(library).glob("*/state.json"))
+        assert _decide(library, _first(library), "confirm")[0] == 200
+    else:
+        assert body["code"] == "recovery_pending"
+        _assert_all_writes_blocked(library)
+        assert "Recovered 1" in routes.recover_library(library, server._SONG_WRITE_LOCK)
+        assert _decide(library, _first(library), "confirm")[0] == 200
+
+
+def test_batch_id_collision_leaves_the_existing_batch_alone(library, monkeypatch):
+    _write(library, "a", _entry())
+    batch_id = _decide(library, _first(library), "confirm")[1]["batch_id"]
+    songs = _bytes(library)
+    batch = _history(library) / batch_id
+    saved = {path.name: path.read_bytes() for path in batch.iterdir()}
+    assert "state.json" in saved
+    detail = _first(library, status="all")
+    with monkeypatch.context() as patch:
+        patch.setattr(edits.secrets, "token_hex", lambda _size: batch_id.removeprefix("shape-"))
+        status, body = _decide(library, detail, "defer", scope={"status": "all"})
+
+    assert (status, body["code"]) == (409, "conflict")
+    assert {path.name: path.read_bytes() for path in batch.iterdir()} == saved
+    assert _bytes(library) == songs
+    assert _write_requests(library, batch_id)["undo"]()[0] == 200
+
+
+@pytest.mark.parametrize("name", ["song", "review", "undo", "apply", "exclude"])
+def test_requests_waiting_behind_a_failed_batch_recheck_inside_the_lock(
+    library, tmp_path, monkeypatch, name
+):
+    path = _write(library, "a", _entry())
+    batch_id = _decide(library, _first(library), "confirm")[1]["batch_id"]
+    before = _bytes(library)
+    row = {"id": "x", "label": "Dm7"}
+    group = {"id": "group", "voicing": OTHER, "occurrences": [row]}
+    if name in ("apply", "exclude"):  # The other routes need no Shapes index.
+        monkeypatch.setattr(server, "PDF_DIR", tmp_path)
+        monkeypatch.setattr(
+            routes, "_get_index", lambda *_: routes.Index((), {"group": group}, {"x": row}, {})
+        )
+    monkeypatch.setattr(compat, "check_shape_names", lambda *_a, **_k: None)
+    for writer in ("apply_shape_batch", "exclude_shape_batch", "undo_shape_batch"):
+        monkeypatch.setattr(edits, writer, lambda *_a, **_k: pytest.fail("wrote anyway"))
+    entered = []
+
+    class FailedWhileWaiting:
+        """The previous holder's batch failed after this request's first check."""
+
+        def __enter__(self):
+            assert routes.recovery_problem(library) is None
+            routes._RECOVERY_ERRORS[library.resolve()] = "Synthetic failure."
+            entered.append(name)
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(server, "_SONG_WRITE_LOCK", FailedWhileWaiting())
+    status, body = _write_requests(library, batch_id)[name]()
+    assert entered == [name]
+    assert (status, body.get("code")) == (409, "recovery_pending"), body
+    assert _bytes(library) == before and path.exists()
+
+
+def test_history_checks_recovery_inside_the_lock(library, monkeypatch):
+    _write(library, "a", _entry())
+    assert _decide(library, _first(library), "confirm")[0] == 200
+    rows = qa_review._history_rows
+
+    def check(root, window, writable):
+        assert server._SONG_WRITE_LOCK.locked()
+        return rows(root, window, writable)
+
+    window = qa_review._load_window
+
+    def fail_meanwhile(*args):
+        routes._RECOVERY_ERRORS[library.resolve()] = "Synthetic failure."
+        return window(*args)
+
+    monkeypatch.setattr(qa_review, "_history_rows", check)
+    monkeypatch.setattr(qa_review, "_load_window", fail_meanwhile)
+    (row,) = _call(library, "GET", "/api/review/history")[1]["batches"]
+    assert (row["state"], row["undoable"]) == ("applied", False)
+
+
+def test_history_flags_pending_recovery_even_when_no_batch_is_listed(library):
+    empty = {"batches": [], "truncated": False}
+    assert _call(library, "GET", "/api/review/history") == (200, empty)
+    routes._RECOVERY_ERRORS[library.resolve()] = "Synthetic failure."
+    flagged = {**empty, "recovery_pending": True}
+    assert _call(library, "GET", "/api/review/history") == (200, flagged)
+
+
+def test_group_summary_lists_every_song_title_once(library):
+    _write(library, "Alpha", _entry(), _entry())
+    _write(library, "Beta", _entry())
+    (group,) = _queue(library)["groups"]
+    assert group["sample"]["title"] == "Alpha"
+    assert group["titles"] == ["Alpha", "Beta"]
+    assert _open(library, group["id"])["titles"] == ["Alpha", "Beta"]
+
+
 def test_name_check_runs_outside_the_write_lock(library, monkeypatch):
     _write(library, "one", _entry())
     calls = []

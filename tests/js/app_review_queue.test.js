@@ -47,7 +47,7 @@ beforeEach(() => {
       : { error: "gone", code: "not_found" });
   };
 });
-afterEach(() => { for (const name of ["state", "window", "save", "api", "currentSongHasEdits", "confirmDiscard", "loadSong", "showView", "document", "esc", "Shell", "ChordDiagram", "Event", "albums", "fillSongs", "jumpToEntry", "toggleChordReview", "$"]) delete globalThis[name]; });
+afterEach(() => { for (const name of ["state", "window", "save", "api", "currentSongHasEdits", "confirmDiscard", "loadSong", "showView", "document", "esc", "Shell", "ChordDiagram", "Event", "albums", "fillSongs", "jumpToEntry", "toggleChordReview", "$", "ResizeObserver"]) delete globalThis[name]; });
 
 const posts = () => calls.filter((call) => call.path === "/api/review/decisions");
 
@@ -515,4 +515,195 @@ test("typing keeps native undo, and a redo from Chart is not offered in the queu
     h.run('state.activeView = "bars"; syncHistoryButtons()');
     assert.deepEqual(h.shown(), ["yes", false, true], "Chart can still redo it");
   } finally { h.end(); }
+});
+
+// ---- hidden cases, song titles, other arrangements, interrupted changes
+
+// A narrow pane shows either the list or the case, as the stylesheet does.
+function narrowPage() {
+  const dom = page_(), view = { wide: true };
+  dom.get("rqCase").getClientRects = () => view.wide || Q._state.caseOpen ? [{}] : [];
+  view.narrow = () => { view.wide = false; dom.get("reviewQueue").clientWidth = 390; };
+  view.press = (key, extra = {}) => Q.onKey({ key, preventDefault() {}, target: {}, ...extra }, false);
+  return Object.assign(view, dom);
+}
+
+test("with only the case list showing, no shortcut selects, edits or decides", async () => {
+  const view = narrowPage();
+  view.narrow();
+  await Q.load();
+  assert.equal(Q._state.groupId, "g1", "a case is loaded behind the list");
+  for (const key of ["x", "a", "r", "s", "e", "1", "l"]) view.press(key);
+  view.press("X", { shiftKey: true }); view.press("R", { shiftKey: true });
+  Q.toggle("g1-1");
+  Q.selectRows(Q._state.rows);
+  assert.equal(Q._state.selected.size, 0);
+  assert.equal(Q._drafts.size, 0);
+  assert.equal(await Q.decide("confirm"), false);
+  assert.equal(posts().length, 0);
+  assert.match(Q._state.message, /Open a case first/);
+  await Q.openCase("g1", { reveal: true });
+  view.press("x"); view.press("r");
+  assert.equal(posts().length, 1, "an opened case works as usual");
+  while (Q.busy()) await new Promise((resolve) => setImmediate(resolve));
+});
+
+test("going back to the list or leaving Review drops the selection", async () => {
+  const view = narrowPage();
+  view.narrow();
+  await Q.load();
+  await Q.openCase("g1", { reveal: true });
+  view.press("x");
+  assert.equal(Q._state.selected.size, 1);
+  Q.closeCase();
+  assert.equal(Q._state.selected.size, 0);
+  view.press("r");
+  assert.equal(posts().length, 0);
+  await Q.openCase("g1", { reveal: true });
+  view.press("x");
+  Q.leave("bars");
+  assert.equal(Q._state.selected.size, 0);
+});
+
+test("a pane that narrows over the case drops its selection, a wide one keeps it", async () => {
+  let resized;
+  globalThis.ResizeObserver = class { constructor(run) { resized = run; } observe() {} };
+  const view = narrowPage();
+  Q.show();
+  while (Q._state.loading || !Q._state.rows.length) await new Promise((resolve) => setImmediate(resolve));
+  view.press("x");
+  resized();
+  assert.equal(Q._state.selected.size, 1, "still beside the list");
+  view.narrow();
+  resized();
+  assert.equal(Q._state.selected.size, 1, "the open case stays on screen");
+  Q._state.caseOpen = false;
+  resized();
+  assert.equal(Q._state.selected.size, 0);
+});
+
+test("desktop keeps its selection while the song list slides over it", async () => {
+  const view = narrowPage();
+  await Q.load();
+  view.press("x");
+  Shell.drawerOpen = true;
+  view.press("r"); view.press("x");
+  assert.equal(posts().length, 0, "the song list covers the case");
+  assert.equal(Q._state.selected.size, 1);
+  Shell.drawerOpen = false;
+  view.press("r");
+  assert.equal(posts().length, 1);
+  while (Q.busy()) await new Promise((resolve) => setImmediate(resolve));
+});
+
+test("search finds a group by any of its songs", () => {
+  const both = group("g", { titles: ["Alpha Tune", "Beta Song"], sample: row("s", { title: "Alpha Tune" }) });
+  const find = (query, item = both) => Q.filterGroups([item], query, "").length;
+  assert.equal(find("beta"), 1);
+  assert.equal(find("dm7 beta song"), 1);
+  assert.equal(find("alpha"), 1);
+  assert.equal(find("alpha song"), 0, "words from two different songs are not one match");
+  assert.equal(find("gamma"), 0);
+  for (const titles of [undefined, []]) assert.equal(find("alpha", { ...both, titles }), 1, "falls back to the sample");
+});
+
+test("a chord in a later arrangement explains why it cannot be opened", async () => {
+  const dom = page_();
+  server.group = () => ({ ...group("g1"), revision: "r1", next_cursor: null, occurrences: [row("g1-1", { song_index: 1 })] });
+  await Q.load();
+  assert.doesNotMatch(dom.get("rqContext").innerHTML, /data-rq-open/);
+  assert.match(dom.get("rqContext").innerHTML, /arrangement 2 of its file/);
+  const seen = songPage();
+  state.songRevision = "h";
+  for (const view of ["bars", "chordReview"]) assert.equal(await Q.openInSong(row("1", { song_index: 1 }), view), false);
+  assert.deepEqual([seen.jumps, seen.loads, seen.shown], [[], [], []]);
+  assert.match(Q._state.message, /cannot be opened there/);
+  server.group = null;
+  await Q.load();
+  assert.match(dom.get("rqContext").innerHTML, /data-rq-open="bars".*data-rq-open="chordReview"/);
+});
+
+test("an interrupted change is reported honestly and pauses decisions until it is recovered", async () => {
+  const dom = page_();
+  await Q.load();
+  Q.startEdit({ chord: "Dm9" });
+  Q.toggle("g1-1");
+  server.decision = () => ({ error: "Batch is incomplete.", code: "recovery_pending", stale: [] });
+  assert.equal(await Q.sendCorrection(), false);
+  assert.equal(Q._state.message, "This decision was not confirmed. Batch is incomplete.");
+  assert.doesNotMatch(Q._state.message, /Nothing was saved/);
+  assert.deepEqual(changed, [undefined], "the open song may be one of them");
+  assert.equal(Q._state.selected.size, 0);
+  assert.equal(Q.hasDraft(), true);
+  assert.match(dom.get("rqNotes").innerHTML, /Decisions are paused.*Check again/);
+
+  Q.toggle("g1-1");
+  assert.equal(dom.get("rqApply").disabled, true);
+  assert.equal(await Q.sendCorrection(), false);
+  assert.equal(posts().length, 1, "no retry reaches the server");
+
+  const normal = globalThis.api;
+  let history;
+  globalThis.api = (path, options) => path.startsWith("/api/review/history") ? Promise.resolve(history) : normal(path, options);
+  const still = async (reply, message) => {
+    history = reply;
+    assert.equal(await Q.checkRecovery(), false, JSON.stringify(reply));
+    assert.equal(Q._state.paused, true);
+    assert.match(Q._state.message, message);
+  };
+  // The open change can be older than the listed ones, or not listed at all.
+  await still({ batches: [], recovery_pending: true }, /still has a change that needs recovery/);
+  await still({ batches: [{ state: "applied" }], truncated: true, recovery_pending: true }, /still has a change/);
+  for (const state of ["prepared", "undoing", "something_new"]) await still({ batches: [{ state }] }, /still has a change/);
+  for (const state of ["rollback_failed", "undo_rollback_failed"])
+    await still({ batches: [{ state: "applied" }, { state }] }, /repaired by hand.*will not fix it/);
+  await still({ recovery_pending: false }, /Could not check/);
+  history = { error: "unavailable" };
+  assert.equal(await Q.checkRecovery(), false);
+  assert.equal(Q._state.paused, true, "an unknown answer keeps the pause");
+  history = { batches: ["applied", "undone", "rolled_back", "unreadable"].map((state) => ({ state })) };
+  assert.equal(await Q.checkRecovery(), true);
+  assert.doesNotMatch(dom.get("rqNotes").innerHTML, /paused/);
+  server.decision = () => ({ files: [], songs: 1, entries: 1, unchanged: 0 });
+  Q.toggle("g1-1");
+  assert.equal(await Q.sendCorrection(), true);
+  assert.equal(posts().length, 2);
+});
+
+test("a change the server fully reversed is not described as partly saved", async () => {
+  page_();
+  await Q.load();
+  const reversed = "A change failed while saving. Its edits were reversed in every song, but that could not be recorded.";
+  server.decision = () => ({ error: reversed, code: "recovery_pending" });
+  Q.toggle("g1-1");
+  await Q.decide("confirm");
+  assert.equal(Q._state.message, `This decision was not confirmed. ${reversed}`);
+  assert.equal(Q._state.paused, true);
+});
+
+test("nothing can be chosen, edited or decided under the open song list, and the selection survives it", async () => {
+  const view = narrowPage();
+  await Q.load();
+  view.press("x");
+  Shell.drawerOpen = true;
+  for (const key of ["j", "ArrowDown", "l", "x", "e", "a", "r", "s"]) view.press(key);
+  for (const decision of ["confirm", "defer", "reopen"]) assert.equal(await Q.decide(decision), false);
+  await Q.usePrinted();
+  assert.equal(Q._state.message, "Close the song list first.");
+  Q.toggle("g1-2"); Q.selectRows([]); Q.startEdit();
+  assert.equal(posts().length, 0);
+  assert.equal(Q._drafts.size, 0);
+  assert.equal(Q._state.groupId, "g1");
+  assert.deepEqual([...Q._state.selected], ["g1-1"]);
+  Shell.drawerOpen = false;
+  assert.equal(await Q.decide("defer"), true);
+  assert.deepEqual(posts()[0].body.selected, ["g1-1"]);
+});
+
+test("a decision is refused once Review is no longer showing", async () => {
+  await Q.load();
+  Q.toggle("g1-1");
+  state.activeView = "bars";
+  assert.equal(await Q.decide("confirm"), false);
+  assert.equal(posts().length, 0);
 });

@@ -310,6 +310,10 @@ async function loadSong({ view = "bars" } = {}) {
   renderSongList();
   if (typeof resetReviewInputs === "function") resetReviewInputs();
   showView(view);
+  if (state.activeView === "chordReview" && typeof renderChordReview === "function") {
+    $("chordReviewMessage").textContent = "";
+    renderChordReview();
+  }
   $("editor").classList.remove("open");
   if (typeof updateChordReviewEntryPoint === "function") updateChordReviewEntryPoint();
 }
@@ -332,6 +336,10 @@ function syncSaveAvailability() {
   }
   if (typeof syncHistoryButtons === "function") syncHistoryButtons();
 }
+
+// Statuses the server sends only when it refused the song without writing it.
+// A conflict (409), a server error or a lost reply says nothing that certain.
+const SAVE_REJECTED = [400, 403, 422];
 
 async function saveOnce() {
   const status = $("saveStatus");
@@ -361,6 +369,7 @@ async function saveOnce() {
       { method: "POST", body: submittedJson });
   } catch (error) {
     if (sameSong()) {
+      state.savedSnapshot = null; // The write may have landed: Undo must not report clean.
       status.textContent = "Unsaved changes · save failed: " + String(error);
       status.style.color = "var(--bad)";
     }
@@ -414,7 +423,13 @@ async function saveOnce() {
       shapesUI.stale = true;
     }
   } else if (sameSong()) {
-    status.textContent = "Unsaved changes · save failed: " + res.error;
+    if (!SAVE_REJECTED.includes(res[Symbol.for("songsheetStatus")])) {
+      state.savedSnapshot = null; // The file on disk is unknown or different.
+    } else if (JSON.stringify(state.doc) === state.savedSnapshot) {
+      // Undo returned to the saved song while the rejected save was pending.
+      state.dirty = false;
+    }
+    status.textContent = (state.dirty ? "Unsaved changes · " : "") + "save failed: " + res.error;
     status.style.color = "var(--bad)";
   }
   return res;

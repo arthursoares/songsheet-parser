@@ -326,6 +326,7 @@ def _h_song_post(req, album, file):
                 {
                     "ok": False,
                     "error": f"Resolve the interrupted Shapes batch first. {recovery_error}",
+                    "code": "recovery_pending",
                 },
             )
         if revision is None:
@@ -450,7 +451,7 @@ def _h_review_history(req):
             _cache_path(req.root) / "batches",
             _SONG_WRITE_LOCK,
             limit=limit,
-            writable=not recovery_problem(req.root),
+            writable=lambda: not recovery_problem(req.root),
         )
     except (OSError, ValueError):
         return _json(503, {"error": "Review history is unavailable."})

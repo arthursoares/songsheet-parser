@@ -4,9 +4,11 @@
 // Drafts outlive the DOM: every re-render rebuilds the rows, so typed values are
 // captured first and restored after. They end only by Apply, Cancel, an explicit
 // Discard, or loading another song.
-let dictMergeDraft = null; // { name, voicing, baseName, baseVoicing, keys: groups it was drafted for }
+let dictMergeDraft = null; // { name, voicing, baseName, baseVoicing, members }
 let dictEditDraft = null;  // { key, chord, voicing, text, baseChord, baseVoicing, members }
-let dictEditor = null;     // the mounted single-group editor: { read, showError, focusText }
+// `members` is the exact occurrences a draft was written for. A group key alone is
+// not enough: other edits and Undo can move chords into or out of the same key.
+let dictEditor = null;     // the mounted single-group editor: { read, accept, showError, focusText }
 let dictNotice = "";
 
 const DICT_MUTED = ["x", "x", "x", "x", "x", "x"];
@@ -33,19 +35,36 @@ function hasDictMergeDraft() {
     dictMergeDraft.voicing !== dictMergeDraft.baseVoicing));
 }
 
-// "" while the draft still targets exactly the groups it was written for;
-// otherwise what differs. Checks the live song: a group can vanish before the
-// next render prunes it from the selection.
+function dictMembers(group) { return JSON.stringify(group.occurrences); }
+
+// Group key -> members for the current selection.
+function selectedDictMembers() {
+  return new Map(window.ChordDictionary.buildDictionary(song())
+    .filter((group) => state.dictSel.has(group.key)).map((group) => [group.key, dictMembers(group)]));
+}
+
+function dictGroupChanged(group) {
+  return `now has ${group.count} ${group.count === 1 ? "occurrence" : "occurrences"}`;
+}
+
+// "" while the draft still targets exactly the chords it was written for;
+// otherwise what differs. Checks the live song: a group can change before the
+// next render shows it.
 function dictMergeConflict() {
   if (!dictMergeDraft) return "";
-  const live = new Set(window.ChordDictionary.buildDictionary(song()).map((entry) => entry.key));
-  const missing = [...dictMergeDraft.keys].filter((key) => !state.dictSel.has(key) || !live.has(key));
-  const added = [...state.dictSel].filter((key) => !dictMergeDraft.keys.has(key));
-  if (!missing.length && !added.length) return "";
+  const { members } = dictMergeDraft;
+  const live = new Map(window.ChordDictionary.buildDictionary(song()).map((group) => [group.key, group]));
+  const names = (keys) => keys.map((key) => key.trim()).join("; ");
+  const missing = [...members.keys()].filter((key) => !state.dictSel.has(key) || !live.has(key));
+  const added = [...state.dictSel].filter((key) => !members.has(key));
+  const changed = [...members.keys()].filter((key) => !missing.includes(key) &&
+    dictMembers(live.get(key)) !== members.get(key));
+  if (!missing.length && !added.length && !changed.length) return "";
   return "The selection changed since this merge was drafted." +
-    (missing.length ? ` Missing: ${missing.map((key) => key.trim()).join("; ")}.` : "") +
-    (added.length ? ` Added: ${added.map((key) => key.trim()).join("; ")}.` : "") +
-    " Reselect the original groups, accept the current selection, or cancel the merge.";
+    (missing.length ? ` Missing: ${names(missing)}.` : "") +
+    (added.length ? ` Added: ${names(added)}.` : "") +
+    (changed.length ? ` Changed: ${changed.map((key) => `${key.trim()} ${dictGroupChanged(live.get(key))}`).join("; ")}.` : "") +
+    " Restore the original groups, accept the current selection, or cancel the merge.";
 }
 
 function hasDictDraft() {
@@ -132,13 +151,54 @@ function applyDictDrafts() {
   if (hasDictEditDraft() && hasDictMergeDraft() && state.dictSel.has(dictEditDraft.key)) {
     return { ok: false, error: "The merge and the open group edit change the same chords. Apply or cancel one first." };
   }
-  const settled = settleChordDraft();
-  if (!settled.ok) return settled;
-  if (hasDictEditDraft()) {
-    const result = applyDictEdit();
-    if (!result.ok) return result;
+  const planners = [];
+  if (hasDictMergeDraft()) planners.push(planDictMerge);
+  if (hasDictEditDraft()) planners.push(planDictEdit);
+  return runDictPlans(planners, null);
+}
+
+// Plan everything, settle the open Bars draft, plan again, and only then change
+// the song. A plan is { ok, error } or { ok, occurrences, chord, voicing, close,
+// notice }; planners never change the song. Chords are written by position, taken
+// before the first write, so one draft's result can never feed another.
+function runDictPlans(planners, retry) {
+  let plans = [];
+  const plan = () => {
+    plans = [];
+    for (const planner of planners) {
+      const next = planner();
+      if (!next.ok) return next;
+      plans.push(next);
+    }
+    return null;
+  };
+  let failure = plan();
+  if (failure) return failure;
+  if (plans.some((next) => next.occurrences.length)) {
+    const settled = settleChordDraft(retry);
+    if (!settled.ok) return { ok: false, error: settled.error };
+    failure = plan(); // The Bars edit may have moved a chord in or out.
+    if (failure) return failure;
+    pushUndo();
+    for (const { occurrences, chord, voicing } of plans) {
+      for (const coords of occurrences) {
+        const entry = chordAt(coords);
+        entry.chord = chord;
+        if (voicing) entry.voicing = voicing; else delete entry.voicing;
+      }
+    }
+    plans.forEach((next) => next.close());
+    finishDictChange(plans.map((next) => next.notice).filter(Boolean).join(" "));
+  } else {
+    plans.forEach((next) => next.close());
+    renderDict();
   }
-  return hasDictMergeDraft() ? applyMerge() : { ok: true };
+  return { ok: true };
+}
+
+// Ask about a Bars draft, unless a dialog is already open and must settle it.
+function dictRetry(action) {
+  return typeof unsavedDialogPending !== "undefined" && unsavedDialogPending ? null : action;
 }
 
 function dictionaryOccurrences(group) {
@@ -193,7 +253,7 @@ function toggleDictSelection(key) {
   else state.dictSel.add(key);
   // The reviewer's own change retargets the draft, unless the groups had already
   // changed underneath it; that needs an exact reselection or explicit accept.
-  if (dictMergeDraft && !drifted) dictMergeDraft.keys = new Set(state.dictSel);
+  if (dictMergeDraft && !drifted) dictMergeDraft.members = selectedDictMembers();
   if (state.dictSel.size < 2 && !hasDictMergeDraft()) closeDictMerge();
   renderDict();
 }
@@ -336,7 +396,7 @@ function renderDict() {
     const form = $("dMergeForm");
     const freshMergeDraft = () => {
       const name = largest ? largest.chord : "", voicing = largest?.voicing || "";
-      return { name, voicing, baseName: name, baseVoicing: voicing, keys: new Set(state.dictSel) };
+      return { name, voicing, baseName: name, baseVoicing: voicing, members: selectedDictMembers() };
     };
     const showMergeConflict = () => {
       const conflict = dictMergeConflict();
@@ -344,7 +404,7 @@ function renderDict() {
       $("dMergeUseSelection").hidden = !conflict;
     };
     $("dMergeUseSelection").addEventListener("click", () => {
-      dictMergeDraft.keys = new Set(state.dictSel);
+      dictMergeDraft.members = selectedDictMembers();
       renderDict();
     });
     const syncMergeDraft = () => {
@@ -446,9 +506,13 @@ function renderDict() {
   }
 }
 
-// Apply the inline merge form: validate name and voicing, merge selected groups,
-// re-render. Returns { ok, error? } so guards can keep their dialog open.
+// Apply the inline merge form. Returns { ok, error? } so guards can keep their
+// dialog open.
 function applyMerge() {
+  return runDictPlans([planDictMerge], dictRetry(applyMerge));
+}
+
+function planDictMerge() {
   if (!dictMergeDraft || state.dictSel.size < 2) {
     return { ok: false, error: "The groups selected for the merge changed. Select them again or discard the draft." };
   }
@@ -456,83 +520,79 @@ function applyMerge() {
     if ($("dMergeErr")) $("dMergeErr").textContent = error;
     return { ok: false, error };
   };
-  const failConflict = () => {
-    renderDict(); // Drop vanished groups from the selection and offer the choices.
-    return fail(dictMergeConflict());
-  };
-  if (dictMergeConflict()) return failConflict();
+  const conflict = dictMergeConflict();
+  if (conflict) {
+    renderDict(); // Show the current groups and offer the choices.
+    return fail(conflict);
+  }
   const name = dictMergeDraft.name.trim();
   const v = window.ChordNaming.validateName(name);
   if (!v.valid && name !== "%") return fail("Not a valid ChordMark chord: " + name);
   const vc = window.ChordDictionary.validateVoicing(dictMergeDraft.voicing);
   if (!vc.valid) return fail(vc.error);
-  const pending = typeof unsavedDialogPending !== "undefined" && unsavedDialogPending;
-  const settled = settleChordDraft(pending ? null : applyMerge);
-  if (!settled.ok) return settled.pending ? { ok: false } : fail(settled.error);
-  if (dictMergeConflict()) return failConflict(); // The Bars edit may have moved a chord out.
-  pushUndo();
-  const changed = window.ChordDictionary.mergeEntries(song(), [...state.dictSel], { chord: name, voicing: vc.normalized });
-  state.dictSel.clear();
-  closeDictMerge();
-  finishDictChange(`Merged ${changed} occurrences into ${name}.`);
-  return { ok: true };
+  const occurrences = [...dictMergeDraft.members.values()].flatMap((members) => JSON.parse(members));
+  return {
+    ok: true, occurrences, chord: name, voicing: vc.normalized,
+    close: () => { state.dictSel.clear(); closeDictMerge(); },
+    notice: `Merged ${occurrences.length} occurrences into ${name}.`,
+  };
 }
 
 // Apply the open single-group draft. Same result contract as applyMerge.
 function applyDictEdit() {
+  return runDictPlans([planDictEdit], dictRetry(applyDictEdit));
+}
+
+function planDictEdit() {
   const draft = captureDictEdit();
-  if (!draft) return { ok: true };
+  if (!draft) return { ok: true, occurrences: [], close: closeDictEdit };
   const fail = (error) => { dictEditor?.showError(error); return { ok: false, error }; };
-  // The group must still hold the occurrences last shown on the Apply button.
-  // On a mismatch, re-render (which keeps the draft) so a retry is informed.
-  const targetProblem = () => {
-    const group = window.ChordDictionary.buildDictionary(song()).find((entry) => entry.key === draft.key);
-    if (group && JSON.stringify(group.occurrences) === draft.members) return "";
+  // On a mismatch, re-render (which keeps the draft) with the new count on the
+  // Apply button; having reported it, a retry is informed.
+  const group = window.ChordDictionary.buildDictionary(song()).find((entry) => entry.key === draft.key);
+  if (!group || dictMembers(group) !== draft.members) {
+    if (group) {
+      draft.members = dictMembers(group);
+      dictEditor?.accept(draft.members);
+    }
     renderDict();
-    return group
-      ? `This group changed and now has ${group.count} ${group.count === 1 ? "occurrence" : "occurrences"}. Check it, then apply again.`
-      : "The group being edited no longer exists. Discard the draft or undo.";
-  };
-  let problem = targetProblem();
-  if (problem) return fail(problem);
+    return fail(group
+      ? `This group changed and ${dictGroupChanged(group)}. Check it, then apply again.`
+      : "The group being edited no longer exists. Discard the draft or undo.");
+  }
   const name = draft.chord.trim();
   const v = window.ChordNaming.validateName(name);
   if (!v.valid && name !== "%") return fail("Not a valid ChordMark chord: " + name);
   // Typed but uncommitted fretboard text counts, and must be valid.
+  let strings = draft.voicing;
   if (draft.text !== null) {
     const typed = window.ChordDictionary.validateVoicing(draft.text);
     if (!draft.text.trim() || !typed.valid) {
       dictEditor?.focusText();
       return fail("Invalid voicing: " + (typed.error || "enter 6 values, or x,x,x,x,x,x for none."));
     }
-    draft.voicing = parseVoicing(typed.normalized || DICT_MUTED.join(","));
+    strings = parseVoicing(typed.normalized || DICT_MUTED.join(","));
   }
-  const voicing = dictVoicingText(draft.voicing);
+  const voicing = dictVoicingText(strings);
   if (name === draft.baseChord && voicing === draft.baseVoicing) {
-    closeDictEdit();
-    renderDict();
-    return { ok: true };
+    return { ok: true, occurrences: [], close: closeDictEdit };
   }
-  const pending = typeof unsavedDialogPending !== "undefined" && unsavedDialogPending;
-  const settled = settleChordDraft(pending ? null : applyDictEdit);
-  if (!settled.ok) return settled.pending ? { ok: false } : fail(settled.error);
-  problem = targetProblem(); // The Bars edit may have moved a chord in or out.
-  if (problem) return fail(problem);
-  pushUndo();
-  const changed = window.ChordDictionary.applyEdit(song(), draft.key, { chord: name, voicing });
-  state.dictSel.delete(draft.key);
-  closeDictEdit();
-  finishDictChange(`Applied to ${changed} occurrences.`);
-  return { ok: true };
+  return {
+    ok: true, occurrences: group.occurrences, chord: name, voicing,
+    close: () => { state.dictSel.delete(draft.key); closeDictEdit(); },
+    notice: `Applied to ${group.count} occurrences.`,
+  };
 }
 
 function buildDictEditor(entry) {
   const wrap = document.createElement("div");
   wrap.className = "dedit";
   wrap.addEventListener("click", (e) => e.stopPropagation());
-  const members = JSON.stringify(entry.occurrences);
-  const draft = dictEditDraft?.key === entry.key ? { ...dictEditDraft, members } : {
-    members,
+  const kept = dictEditDraft?.key === entry.key ? { ...dictEditDraft } : null;
+  // Only an untouched editor follows the group; typed values stay tied to theirs.
+  if (kept && !hasDictEditDraft()) kept.members = dictMembers(entry);
+  const draft = kept || {
+    members: dictMembers(entry),
     key: entry.key, chord: entry.chord, text: null,
     voicing: entry.voicing ? parseVoicing(entry.voicing) : DICT_MUTED.slice(),
     baseChord: entry.chord,
@@ -570,8 +630,12 @@ function buildDictEditor(entry) {
       el.addEventListener("click", () => { nameInput.value = el.dataset.n; touched(); }));
   }
   refreshSug();
+  if (draft.members !== dictMembers(entry)) {
+    error.textContent = `This group changed and ${dictGroupChanged(entry)}. Check it before applying.`;
+  }
 
   dictEditor = {
+    accept: (members) => { draft.members = members; },
     read: () => {
       const voicing = fb.get();
       const text = textInput && textInput.value !== voicing.join(",") ? textInput.value : null;
