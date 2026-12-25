@@ -1,6 +1,8 @@
 import argparse
 import json
 import os
+import re
+import shutil
 import sys
 import threading
 from contextlib import contextmanager
@@ -730,39 +732,149 @@ def test_render_doc_falls_back_when_fork_cannot_preserve_bar_layout(tmp_path, mo
     assert body.count(b'class="bar"') == 5
 
 
-def test_render_doc_counts_blank_measures_when_checking_the_fork(tmp_path, monkeypatch):
+def _chart_doc(*bars, **song):
+    return {
+        "document": {"title": "Album"},
+        "songs": [{"title": "Song", "sections": [{"bars": list(bars)}], **song}],
+    }
+
+
+def test_render_doc_sends_exact_names_and_fingerings_on_the_only_fork_call(monkeypatch):
     from subprocess import CompletedProcess
 
-    root = _corpus(tmp_path)
-    doc = json.loads((root / "1-album" / "01-song-one.json").read_text())
-    doc["songs"][0]["sections"][0]["bars"] = [
+    first, second = "x,3,2,3,3,x", "x,10,12,10,11,x"
+    doc = _chart_doc(
         [],
-        [{"chord": "C"}],
-        [{"chord": "G"}],
-        [{"chord": "F"}],
-    ]
-
+        [{"chord": "%", "text": "Olá"}],
+        [{"chord": "C7/9", "voicing": first, "text": "mundo"}],
+        [{"chord": "C7/9", "voicing": second}, {"chord": "C7/9"}],
+        [{"chord": "C7/9", "voicing": first}],
+        [{"chord": "A13,4"}, {"chord": "%"}],
+    )
     calls = []
 
-    def fork_drops_blank(command, **_kwargs):
+    def fork(command, **_kwargs):
         calls.append(command)
-        assert command[command.index("--expected-bars") + 1] == "4"
-        if "--chart-data" not in command:
-            return CompletedProcess(command, 3)
+        assert command[command.index("--expected-bars") + 1] == "4,2"
         rows = json.loads(Path(command[command.index("--chart-data") + 1]).read_text())
-        assert rows[0][0] == [{"name": "", "voicing": None}]
-        assert len(rows[0]) == 4
-        Path(command[3]).write_text("<html>Four bars</html>")
+        slot = {"name": "C7/9", "voicing": [None, 3, 2, 3, 3, None]}
+        assert rows == [
+            [
+                [{"name": "", "voicing": None}],
+                [{"name": "%", "voicing": None}],
+                [slot],
+                [
+                    {"name": "C7/9", "voicing": [None, 10, 12, 10, 11, None]},
+                    {"name": "C7/9", "voicing": None},
+                ],
+            ],
+            [[slot], [{"name": "A13,4", "voicing": None}, {"name": "%", "voicing": None}]],
+        ]
+        source = Path(command[2]).read_bytes().decode("utf-8")
+        assert "Olá" in source and "mundo" in source
+        Path(command[3]).write_text("<html>chart</html>")
         return CompletedProcess(command, 0)
 
     monkeypatch.setattr("shutil.which", lambda _name: "/fixture/node")
-    monkeypatch.setattr("subprocess.run", fork_drops_blank)
-    status, _, body = S.handle(
-        "POST", "/api/render-doc?style=fork&bars=4", json.dumps(doc).encode(), root
-    )
-    assert status == 200
-    assert body == b"<html>Four bars</html>"
-    assert len(calls) == 2
+    monkeypatch.setattr("subprocess.run", fork)
+    assert S.render_song_doc(doc, 4) == (200, "text/html", b"<html>chart</html>")
+    assert len(calls) == 1
+
+
+def test_real_chart_keeps_every_name_fingering_and_lyric():
+    from html import unescape
+
+    if not shutil.which("node"):
+        pytest.skip("requires Node")
+    low, high = "x,3,2,3,3,x", "x,10,12,10,11,x"
+    bars = [
+        [{"chord": "%", "text": "Olá"}],
+        [{"chord": "C7/9", "voicing": low, "text": "mundo"}],
+        [{"chord": "C7/9", "voicing": low}],
+        [{"chord": "C7/9", "voicing": high}, {"chord": "C7/9"}],
+        [{"chord": "%"}],
+        [{"chord": "A13,4", "text": "fim"}],
+    ]
+    doc = _chart_doc(*bars, composers=["Tom <Jobim>"], key="Dm")
+    status, _, body = S.render_song_doc(doc, 6, diagram_layout="inline")
+    page = body.decode("utf-8")
+    if "Set --chordmark-repo or $CHORDMARK_REPO" in page:
+        pytest.skip("requires the installed optional ChordMark fork")
+    assert status == 200, page
+    names = re.findall(r'class="cmChordSymbol[^"]*">([^<]*)<', page)
+    assert [unescape(name) for name in names] == [e["chord"] for bar in bars for e in bar]
+    shapes = re.findall(r'aria-label="C7/9: ([^"]*), low string to high"', page)
+    assert shapes == ["muted, 3, 2, 3, 3, muted"] * 2 + ["muted, 10, 12, 10, 11, muted"]
+    for text in ("Olá", "mundo", "fim", "Tom &lt;Jobim&gt;"):
+        assert text in page
+
+
+def test_render_doc_reports_lost_bars_without_a_second_attempt(monkeypatch):
+    from subprocess import CompletedProcess
+
+    calls = []
+
+    def fork(command, **_kwargs):
+        calls.append(command)
+        return CompletedProcess(command, 3, "", "")
+
+    monkeypatch.setattr("shutil.which", lambda _name: "/fixture/node")
+    monkeypatch.setattr("subprocess.run", fork)
+    status, _, body = S.render_song_doc(_chart_doc([{"chord": "C"}]), 4)
+    assert status == 422 and "bar boundaries" in body.decode()
+    assert len(calls) == 1
+
+
+def test_render_doc_passes_chart_metadata_to_the_fork(monkeypatch):
+    from subprocess import CompletedProcess
+
+    def bars(count):
+        return [[{"chord": "C"}] for _ in range(count)]
+
+    doc = {
+        "document": {"title": "Album"},
+        "songs": [
+            {
+                "title": "Chega de <Saudade> & não",
+                "composers": ["Tom Jobim", "Vinícius"],
+                "key": "Dm",
+                "note": "private note",
+                # Five bars, a label with no bars, then one bar: three systems.
+                "sections": [
+                    {"bars": bars(5)},
+                    {"label": "Empty", "bars": []},
+                    {"label": "B", "bars": bars(1)},
+                ],
+            },
+            {"title": "Second", "sections": [{"bars": bars(4)}]},
+        ],
+    }
+    calls = []
+
+    def fork(command, **_kwargs):
+        raw = Path(command[command.index("--metadata") + 1]).read_bytes()
+        expected_bars = command[command.index("--expected-bars") + 1]
+        calls.append((raw.decode("utf-8"), expected_bars))
+        Path(command[3]).write_text("<html>chart</html>")
+        return CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("shutil.which", lambda _name: "/fixture/node")
+    monkeypatch.setattr("subprocess.run", fork)
+    assert S.render_song_doc(doc, 4)[0] == 200
+
+    assert len(calls) == 1
+    for raw, expected_bars in calls:
+        assert "não" in raw
+        assert expected_bars == "4,1,1,4"
+        assert json.loads(raw) == [
+            {
+                "title": "Chega de <Saudade> & não",
+                "composers": ["Tom Jobim", "Vinícius"],
+                "key": "Dm",
+                "systems": 3,
+            },
+            {"title": "Second", "composers": [], "key": None, "systems": 1},
+        ]
 
 
 def test_render_doc_prefers_the_fork_when_it_succeeds(tmp_path, monkeypatch):
@@ -1299,3 +1411,21 @@ def test_main_uses_container_environment_defaults_and_combines_cli_origins(tmp_p
         ),
     }
     assert S.READING_PROPOSALS[("album", "song.json")]["path"] == proposals
+
+
+def test_every_qa_stylesheet_is_served_without_caching(tmp_path):
+    import threading
+    from urllib.request import urlopen
+
+    server = S._make_server(_corpus(tmp_path), 0, "127.0.0.1")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        styles = sorted(path.name for path in S.STATIC_DIR.glob("qa_*.css"))
+        assert "qa_shapes.css" in styles
+        for name in styles:
+            url = f"http://127.0.0.1:{server.server_port}/{name}?v=1"
+            with urlopen(url, timeout=5) as response:
+                assert response.headers["Cache-Control"] == "no-store", name
+    finally:
+        server.shutdown()
+        server.server_close()

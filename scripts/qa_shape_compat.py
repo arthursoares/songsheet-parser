@@ -188,3 +188,9 @@ def check_shape_names(names: list[str], voicing: str, *, explicit: bool = False)
         compatible = _fallback_match(name, pitches) if _safe_name(name) else None
         if compatible is False:
             raise ShapeEditError(f"chord name does not match target voicing: {name}")
+
+
+def check_chord_name(name: str) -> None:
+    """Strictly validate an explicit name that has no fingering to compare with."""
+    # A silent fingering has no pitches, so only the name itself can be refused.
+    check_shape_names([name], "x,x,x,x,x,x", explicit=True)

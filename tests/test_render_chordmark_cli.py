@@ -81,7 +81,8 @@ def test_chart_data_restores_labels_blank_bar_many_slots_and_voicings(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    visible = html.unescape(re.sub(r"<[^>]*>", "", rendered))
+    body = re.sub(r"<style>.*?</style>", "", rendered, flags=re.S)
+    visible = html.unescape(re.sub(r"<[^>]*>", "", body))
     for label in labels:
         assert label in visible
     assert "not markup" in visible
