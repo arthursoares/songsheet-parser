@@ -1,0 +1,876 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Listening Bench</title>
+<style>
+:root{
+  --paper:#f2ebdd; --paper-2:#e8dec9; --paper-3:#ddd0b6;
+  --ink:#1c1915; --ink-2:#4d463d; --ink-3:#857a6a; --rule:#c6b89e;
+  --accent:#c4432a; --spine:#191613; --spine-2:#2a251f; --spine-ink:#efe6d4; --spine-mute:#9b8f7c;
+  --display:"Bodoni 72","Didot","Bodoni MT","Bodoni Moda","Playfair Display",Georgia,serif;
+  --body:"Avenir Next","Gill Sans","Gill Sans MT","Optima","Segoe UI",system-ui,sans-serif;
+  --mono:"SF Mono",ui-monospace,"Menlo","Cascadia Mono","Consolas",monospace;
+  --deck-h:240px;
+  --ease:cubic-bezier(.2,.7,.2,1);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--paper);color:var(--ink);font:15px/1.45 var(--body);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:100;opacity:.07;mix-blend-mode:multiply;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+.app{display:grid;grid-template-columns:300px minmax(0,1fr);height:100vh;height:100dvh}
+
+/* ---------- crate (sidebar) ---------- */
+.crate{background:var(--spine);color:var(--spine-ink);display:flex;flex-direction:column;min-height:0;position:relative;z-index:20}
+.crate-head{padding:22px 20px 14px;border-bottom:1px solid #ffffff14}
+.brand{font:400 13px/1 var(--body);letter-spacing:.22em;text-transform:uppercase;color:var(--spine-mute);margin:0 0 14px;display:flex;align-items:center;gap:10px}
+.brand i{width:14px;height:14px;border-radius:50%;background:radial-gradient(circle,var(--accent) 0 28%,var(--spine) 30% 36%,#3b342c 38% 100%);flex:none}
+.search{position:relative}
+.search input{width:100%;background:var(--spine-2);border:1px solid #ffffff1a;border-radius:8px;color:var(--spine-ink);font:14px var(--body);padding:9px 34px 9px 12px;transition:border-color .15s}
+.search input::placeholder{color:var(--spine-mute)}
+.search input:focus{outline:none;border-color:var(--accent)}
+.search kbd{position:absolute;right:9px;top:50%;transform:translateY(-50%);font:11px var(--mono);color:var(--spine-mute);border:1px solid #ffffff22;border-radius:4px;padding:1px 5px}
+.tracklist{overflow:auto;flex:1;padding:4px 0 28px;scrollbar-width:thin;scrollbar-color:#ffffff22 transparent}
+.album{margin-top:14px}
+.album-head{position:sticky;top:0;background:linear-gradient(var(--spine) 75%,#19161300);padding:10px 20px 8px;z-index:1}
+.album-head b{display:block;font:italic 400 17px/1.15 var(--display);letter-spacing:.01em}
+.album-head span{font:11px var(--mono);color:var(--spine-mute);letter-spacing:.06em}
+.track{display:grid;grid-template-columns:26px 1fr auto;align-items:center;gap:8px;padding:6px 20px;color:var(--spine-ink);text-decoration:none;font-size:14px;position:relative;transition:background .12s}
+.track:hover{background:#ffffff0b}
+.track .no{font:11px var(--mono);color:var(--spine-mute)}
+.track .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track .d{font:11px var(--mono);color:var(--spine-mute);display:flex;align-items:center;gap:7px;font-variant-numeric:tabular-nums}
+.meter{width:22px;height:3px;background:#ffffff1c;border-radius:2px;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--spine-ink);opacity:.7}
+.meter.weak i{background:var(--accent);opacity:1}
+.track[aria-current="true"]{background:var(--spine-2)}
+.track[aria-current="true"]::before{content:"";position:absolute;left:0;top:6px;bottom:6px;width:3px;background:var(--accent);border-radius:0 2px 2px 0}
+.track[aria-current="true"] .no{color:var(--accent)}
+.empty-crate{padding:24px 20px;color:var(--spine-mute);font-size:14px}
+
+/* ---------- bench ---------- */
+.bench{overflow:auto;min-width:0;position:relative;scroll-behavior:auto}
+.sleeve{display:grid;grid-template-columns:auto minmax(0,1fr);gap:36px;align-items:end;padding:36px 44px 30px;position:relative}
+.art{position:relative;width:184px;height:184px;flex:none;margin-right:62px}
+.vinyl{position:absolute;inset:6px;border-radius:50%;transform:translateX(56px);
+  background:
+   radial-gradient(circle,var(--accent) 0 15%,#8f2d1c 15.5% 16.5%,transparent 17%),
+   repeating-radial-gradient(circle,#1a1714 0 1.5px,#2b2621 1.5px 2.5px),
+   #1a1714;
+  box-shadow:0 10px 30px #0004;transition:transform .5s var(--ease)}
+.vinyl::after{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 30deg,transparent 0 10%,#ffffff18 14%,transparent 20% 60%,#ffffff12 64%,transparent 70%)}
+.vinyl b{position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:var(--paper)}
+.playing .vinyl{transform:translateX(72px);animation:spin 1.8s linear infinite}
+@keyframes spin{from{transform:translateX(72px) rotate(0)}to{transform:translateX(72px) rotate(360deg)}}
+.cover{position:absolute;inset:0;border-radius:3px;overflow:hidden;background:var(--ink);box-shadow:0 1px 0 #fff4 inset,0 18px 38px -12px #1c191588,0 2px 6px #1c191533}
+.cover img{width:100%;height:100%;object-fit:cover;display:block}
+.cover .fallback{position:absolute;inset:0;padding:16px;display:flex;flex-direction:column;justify-content:space-between;color:var(--paper);
+  background:linear-gradient(135deg,transparent 0 58%,var(--accent) 58% 70%,transparent 70%),linear-gradient(var(--ink),#2c2620)}
+.cover .fallback b{font:italic 400 24px/1.02 var(--display)}
+.cover .fallback span{font:11px var(--mono);letter-spacing:.14em;text-transform:uppercase;opacity:.75}
+.meta{min-width:0}
+.eyebrow{margin:0 0 8px;font:12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+.eyebrow em{font-style:normal;color:var(--accent)}
+h1{margin:0;font:400 clamp(38px,5.4vw,76px)/.94 var(--display);letter-spacing:-.015em;text-wrap:balance}
+.facts{display:flex;flex-wrap:wrap;gap:6px 26px;margin:20px 0 0;padding:0}
+.facts div{min-width:0}
+.facts dt{font:10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3);margin-bottom:3px}
+.facts dd{margin:0;font-size:14.5px;font-variant-numeric:tabular-nums}
+.facts dd.warn{color:var(--accent)}
+.mix{display:flex;height:6px;width:min(420px,100%);margin-top:18px;border-radius:3px;overflow:hidden;background:var(--paper-3)}
+.mix i{display:block;height:100%;transition:flex-grow .4s var(--ease)}
+
+/* ---------- deck (sticky transport) ---------- */
+.deck{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--paper) 97%,transparent);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-top:1px solid var(--ink);border-bottom:1px solid var(--rule);padding:14px 44px 12px}
+.transport{display:flex;align-items:center;gap:16px;margin-bottom:10px;flex-wrap:wrap}
+.play{width:46px;height:46px;border-radius:50%;border:0;background:var(--ink);color:var(--paper);display:grid;place-items:center;cursor:pointer;flex:none;transition:transform .12s var(--ease),background .15s}
+.play:hover{background:#000}
+.play:active{transform:scale(.94)}
+.play svg{width:18px;height:18px;fill:currentColor}
+.play .i-pause{display:none}
+.playing .play .i-pause{display:block}
+.playing .play .i-play{display:none}
+.clock{font:500 15px var(--mono);font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.clock span{color:var(--ink-3)}
+.nowchord{display:flex;align-items:baseline;gap:14px;margin-left:auto;min-width:0}
+.nowchord div{display:flex;flex-direction:column;align-items:flex-end;min-width:0}
+.nowchord small{font:10px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+.nowchord b{font:400 24px/1.05 var(--display);white-space:nowrap}
+.nowchord .vs{font:italic 14px var(--display);color:var(--ink-3)}
+.audio-msg{font-size:13px;color:var(--accent)}
+.wave{position:relative;height:74px;cursor:pointer;touch-action:none;border-radius:4px}
+.wave canvas,.lens canvas{display:block;width:100%;height:100%}
+.hovertime{position:absolute;top:-4px;transform:translate(-50%,-100%);font:11px var(--mono);background:var(--ink);color:var(--paper);padding:2px 6px;border-radius:3px;pointer-events:none;opacity:0;transition:opacity .1s;white-space:nowrap}
+.wave:hover .hovertime{opacity:1}
+.lens{position:relative;height:124px;margin-top:10px;cursor:grab;touch-action:none;border-radius:4px;background:var(--paper-2);box-shadow:inset 0 0 0 1px var(--rule)}
+.lens:active{cursor:grabbing}
+
+/* ---------- chart ---------- */
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:26px 44px 6px}
+.toolbar h2{margin:0 auto 0 0;font:italic 400 26px var(--display)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--rule);background:transparent;border-radius:999px;padding:5px 11px 5px 9px;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;transition:background .15s,border-color .15s,opacity .15s}
+.chip i{width:9px;height:9px;border-radius:50%;background:var(--c);flex:none}
+.chip span{font:11px var(--mono);color:var(--ink-3);font-variant-numeric:tabular-nums}
+.chip[aria-pressed="false"]{opacity:.45}
+.chip[aria-pressed="false"] i{background:transparent;box-shadow:inset 0 0 0 1.5px var(--c)}
+.chip:hover{border-color:var(--ink-2)}
+.seg{display:inline-flex;border:1px solid var(--ink);border-radius:999px;overflow:hidden}
+.seg button{border:0;background:transparent;padding:5px 12px;font-size:13px;cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--paper)}
+.btn{border:1px solid var(--ink);background:var(--ink);color:var(--paper);border-radius:999px;padding:6px 14px;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:8px;transition:transform .12s var(--ease)}
+.btn:active{transform:scale(.97)}
+.btn.ghost{background:transparent;color:var(--ink)}
+.btn kbd{font:10.5px var(--mono);opacity:.6}
+.btn[aria-pressed="false"]{background:transparent;color:var(--ink)}
+.sleeve .crate-toggle{display:none}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+
+.chart{padding:4px 44px 40px}
+.section{margin-top:22px}
+.section-label{display:flex;align-items:baseline;gap:12px;margin:0 0 8px;font:11px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--ink-3)}
+.section-label b{font:italic 400 22px var(--display);letter-spacing:0;text-transform:none;color:var(--ink)}
+.section-label::after{content:"";flex:1;height:1px;background:var(--rule);transform:translateY(-4px)}
+.bars{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));border-left:2px solid var(--ink)}
+.bar{display:flex;border-right:1px solid var(--ink-2);border-bottom:1px solid var(--rule);position:relative;min-height:108px;padding-top:16px}
+.bar .bn{position:absolute;top:3px;left:7px;font:10px var(--mono);color:var(--ink-3)}
+.entry{all:unset;box-sizing:border-box;flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:2px;padding:4px 9px 10px;cursor:pointer;position:relative;scroll-margin-top:calc(var(--deck-h) + 24px);scroll-margin-bottom:40px;transition:background .15s,color .15s,opacity .2s}
+.entry + .entry{border-left:1px dotted var(--rule)}
+.entry::after{content:"";position:absolute;left:9px;right:9px;bottom:4px;height:3px;border-radius:2px;background:var(--c)}
+.entry:hover{background:var(--paper-2)}
+.entry:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.entry.nots{cursor:default}
+.e-time{font:10.5px var(--mono);color:var(--ink-3);font-variant-numeric:tabular-nums}
+.e-chord{font:400 23px/1.1 var(--display);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.e-chord sup{font:500 11px var(--mono);color:var(--ink-3);margin-left:3px;vertical-align:6px}
+.entry.rep .e-chord{color:var(--ink-2)}
+.e-heard{font-size:13px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;color:var(--ink-2)}
+.e-heard i{width:7px;height:7px;border-radius:50%;background:var(--c);flex:none}
+.e-heard s{text-decoration:none;color:var(--ink-3);font-size:11px;font-family:var(--mono)}
+.e-lyric{font:italic 15px/1.25 var(--display);color:var(--ink);margin-top:3px;overflow-wrap:anywhere}
+.e-voicing{font:10.5px var(--mono);color:var(--ink-3);letter-spacing:.02em;margin-top:auto;padding-top:4px}
+.entry.now{background:var(--ink);color:var(--paper)}
+.entry.now .e-chord,.entry.now .e-heard,.entry.now .e-lyric{color:var(--paper)}
+.entry.now .e-time,.entry.now .e-voicing,.entry.now .e-heard s,.entry.now .e-chord sup{color:#cbbfa9}
+.entry.muted{opacity:.2}
+.entry.muted:hover{opacity:.6}
+.entry.flash{animation:flash .9s var(--ease)}
+@keyframes flash{0%{box-shadow:inset 0 0 0 3px var(--accent)}100%{box-shadow:inset 0 0 0 0 transparent}}
+
+/* ---------- detector log ---------- */
+.log{margin:8px 44px 60px;border-top:1px solid var(--ink)}
+.log summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:12px;padding:16px 0;font:italic 400 22px var(--display)}
+.log summary::-webkit-details-marker{display:none}
+.log summary::before{content:"+";font:400 18px var(--mono);width:16px;color:var(--accent)}
+.log[open] summary::before{content:"\2013"}
+.log summary span{font:11px var(--mono);font-style:normal;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+.events{max-height:52vh;overflow:auto;border:1px solid var(--rule);border-radius:4px;background:var(--paper-2)}
+.events table{width:100%;border-collapse:collapse;font-size:14px}
+.events th{position:sticky;top:0;background:var(--paper-3);text-align:left;font:10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-2);padding:8px 14px;font-weight:400}
+.events td{padding:6px 14px;border-top:1px solid #c6b89e66}
+.events td.tc{font:12.5px var(--mono);font-variant-numeric:tabular-nums;color:var(--ink-2);white-space:nowrap}
+.events td.ch{font:400 18px var(--display)}
+.events td.alt{color:var(--ink-3)}
+.events tr{cursor:pointer}
+.events tbody tr:hover{background:var(--paper)}
+.events tr.nc td.ch{color:var(--ink-3)}
+.events tr.now{background:var(--ink)!important;color:var(--paper)}
+.events tr.now td{color:var(--paper)}
+
+.status-msg{padding:60px 44px;font:italic 22px var(--display);color:var(--ink-3)}
+.loading .chart,.loading .wave,.loading .lens{opacity:.35;transition:opacity .2s}
+
+.backdrop{display:none}
+
+/* ---------- responsive ---------- */
+@media (max-width:1100px){
+  .sleeve,.toolbar,.chart{padding-left:28px;padding-right:28px}
+  .deck{padding-left:28px;padding-right:28px}
+  .log{margin-left:28px;margin-right:28px}
+}
+@media (max-width:860px){
+  .app{grid-template-columns:minmax(0,1fr)}
+  .crate{position:fixed;inset:0 auto 0 0;width:min(320px,86vw);transform:translateX(-102%);transition:transform .3s var(--ease),box-shadow .3s;visibility:hidden}
+  .crate.open{transform:none;box-shadow:20px 0 60px #0006;visibility:visible}
+  .backdrop{display:block;position:fixed;inset:0;background:#1c191566;z-index:15;opacity:0;pointer-events:none;transition:opacity .3s;border:0}
+  .crate.open + .backdrop{opacity:1;pointer-events:auto}
+  .sleeve .crate-toggle{display:inline-flex;position:absolute;top:14px;left:20px}
+  .art{margin-right:0}
+  .actions{margin-left:0}
+  .sleeve{grid-template-columns:1fr;gap:22px;padding:64px 20px 24px}
+  .art{width:132px;height:132px}
+  .toolbar,.chart{padding-left:16px;padding-right:16px}
+  .deck{padding:10px 16px}
+  .log{margin-left:16px;margin-right:16px}
+  .nowchord{margin-left:0;width:100%;justify-content:space-between}
+  .nowchord div{align-items:flex-start}
+  .lens{height:112px}
+  .bars{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="crate" id="crate" aria-label="Tracks">
+    <div class="crate-head">
+      <p class="brand"><i></i>Listening Bench</p>
+      <label class="search"><span class="sr">Search tracks</span>
+        <input id="q" type="search" placeholder="Search title or album" autocomplete="off" spellcheck="false"><kbd>/</kbd>
+      </label>
+    </div>
+    <nav class="tracklist" id="tracklist"></nav>
+  </aside>
+  <button class="backdrop" id="backdrop" aria-label="Close track list" tabindex="-1"></button>
+
+  <main class="bench" id="bench">
+    <header class="sleeve">
+      <button class="btn ghost crate-toggle" id="crateToggle" aria-controls="crate" aria-expanded="false">Tracks</button>
+      <div class="art"><div class="vinyl"><b></b></div><div class="cover" id="cover"></div></div>
+      <div class="meta">
+        <p class="eyebrow" id="eyebrow">&nbsp;</p>
+        <h1 id="title">&nbsp;</h1>
+        <dl class="facts" id="facts"></dl>
+        <div class="mix" id="mix" role="img" aria-label=""></div>
+      </div>
+    </header>
+
+    <section class="deck" id="deck" aria-label="Playback">
+      <div class="transport">
+        <button class="play" id="play" aria-label="Play">
+          <svg class="i-play" viewBox="0 0 20 20"><path d="M5 3.2v13.6a.8.8 0 0 0 1.2.7l11-6.8a.8.8 0 0 0 0-1.4l-11-6.8A.8.8 0 0 0 5 3.2z"/></svg>
+          <svg class="i-pause" viewBox="0 0 20 20"><rect x="4" y="3" width="4.2" height="14" rx="1"/><rect x="11.8" y="3" width="4.2" height="14" rx="1"/></svg>
+        </button>
+        <div class="clock" id="clock">0:00.0 <span>/ 0:00</span></div>
+        <span class="audio-msg" id="audioMsg" role="status"></span>
+        <div class="nowchord" aria-live="off">
+          <div><small>Written</small><b id="nowWritten">&ndash;</b></div>
+          <span class="vs">vs</span>
+          <div><small>Estimate</small><b id="nowHeard">&ndash;</b></div>
+        </div>
+      </div>
+      <div class="wave" id="wave" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+        <canvas id="waveCanvas"></canvas>
+        <div class="hovertime" id="hovertime"></div>
+      </div>
+      <div class="lens" id="lens" aria-label="Close-up: written chart above, detected chords below. Drag to scrub.">
+        <canvas id="lensCanvas"></canvas>
+      </div>
+    </section>
+
+    <div class="toolbar">
+      <h2>Chord comparison</h2>
+      <div class="seg" role="group" aria-label="Show">
+        <button id="showAll" aria-pressed="true">All</button>
+        <button id="showDiff" aria-pressed="false">Differences</button>
+      </div>
+      <div class="chips" id="chips" role="group" aria-label="Filter by comparison"></div>
+      <div class="actions">
+        <button class="btn ghost" id="prevMis" title="Previous difference (Shift+M)">&larr; Prev</button>
+        <button class="btn" id="nextMis" title="Next difference (M)">Next difference <kbd>M</kbd></button>
+        <button class="btn" id="follow" aria-pressed="true" title="Keep the playing bar in view">Follow</button>
+      </div>
+    </div>
+    <div class="chart" id="chart"></div>
+
+    <details class="log" id="log">
+      <summary>Estimated chords (full mix) <span id="logCount"></span></summary>
+      <div class="events" id="events"><table><thead><tr><th>Start</th><th>End</th><th>Heard</th><th>Runner-up</th></tr></thead><tbody id="eventsBody"></tbody></table></div>
+    </details>
+  </main>
+</div>
+<audio id="audio" preload="metadata"></audio>
+
+<script>
+(() => {
+'use strict';
+
+/* ---------- constants ---------- */
+const STATUS = {
+  same_root_and_tones:   {label:'Match',            color:'#567d4c'},
+  same_root_only:        {label:'Same root only',   color:'#c99430'},
+  same_tones_other_root: {label:'Same notes, other root', color:'#3a6f92'},
+  different_root:        {label:'Different root',   color:'#c4432a'},
+  unresolved:            {label:'Unresolved',       color:'#a59a89'},
+};
+const KEYS = Object.keys(STATUS);
+const MATCH = 'same_root_and_tones';
+const LENS_SPAN = 12, LENS_AT = 0.3;
+
+/* ---------- dom ---------- */
+const $ = id => document.getElementById(id);
+const app = $('app'), bench = $('bench'), audio = $('audio');
+const waveEl = $('wave'), waveCv = $('waveCanvas'), lensEl = $('lens'), lensCv = $('lensCanvas');
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) for (const k in attrs) {
+    const v = attrs[k];
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+
+/* ---------- state ---------- */
+let tracks = [], byId = new Map();
+let track = null, data = null, loadToken = 0;
+let entryEls = [], eventRows = [];
+let curEntry = -1, curEvent = -1;
+let active = new Set(KEYS);
+let follow = true, followHoldUntil = 0;
+let hoverX = null, raf = 0;
+let waveLayers = null;
+
+/* ---------- utils ---------- */
+const isNum = v => typeof v === 'number' && isFinite(v);
+function fmt(t, tenths) {
+  if (!isNum(t)) return '–';
+  t = Math.max(0, t);
+  const m = Math.floor(t / 60), s = t - m * 60;
+  return tenths ? `${m}:${s.toFixed(1).padStart(4, '0')}` : `${m}:${String(Math.floor(s)).padStart(2, '0')}`;
+}
+const duration = () => (isNum(audio.duration) && audio.duration > 0) ? audio.duration : (track && isNum(track.duration) ? track.duration : 0);
+const statusOf = e => STATUS[e.status] ? e.status : 'unresolved';
+const isNC = c => !c || c === 'N';
+function alpha(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+}
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function trackNo(id) { const p = String(id).split('-'); return p[p.length - 1]; }
+function shiftText(s) {
+  if (!s) return 'No shift applied';
+  return `${s > 0 ? '+' : '−'}${Math.abs(s)} semitone${Math.abs(s) === 1 ? '' : 's'}`;
+}
+
+/* ---------- sidebar ---------- */
+function renderCrate() {
+  const q = $('q').value.trim().toLowerCase();
+  const nav = $('tracklist');
+  nav.replaceChildren();
+  const groups = new Map();
+  for (const t of tracks) {
+    const hay = `${t.title} ${t.album} ${t.year} ${t.id}`.toLowerCase();
+    if (q && !q.split(/\s+/).every(w => hay.includes(w))) continue;
+    const k = `${t.album}\u0000${t.year}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(t);
+  }
+  if (!groups.size) { nav.append(h('p', {class:'empty-crate'}, tracks.length ? 'No tracks match.' : 'No tracks found.')); return; }
+  for (const [k, list] of groups) {
+    const [album, year] = k.split('\u0000');
+    const sec = h('section', {class:'album'},
+      h('div', {class:'album-head'}, h('b', null, album), h('span', null, year && year !== 'undefined' ? year : '')));
+    for (const t of list) {
+      const sc = isNum(t.score) ? t.score : 0;
+      sec.append(h('a', {class:'track', href:'#' + encodeURIComponent(t.id), 'data-id':t.id,
+          'aria-current': track && track.id === t.id ? 'true' : 'false',
+          title: `${t.title} — alignment ${isNum(t.score) ? t.score.toFixed(2) : '?'}`},
+        h('span', {class:'no'}, trackNo(t.id)),
+        h('span', {class:'t'}, t.title),
+        h('span', {class:'d'}, fmt(t.duration),
+          h('span', {class:'meter' + (sc < .25 ? ' weak' : ''), 'aria-hidden':'true'}, h('i', {style:`width:${Math.round(Math.min(1, sc) * 100)}%`})))));
+    }
+    nav.append(sec);
+  }
+}
+function markCrate() {
+  for (const a of document.querySelectorAll('.track')) {
+    const on = track && a.dataset.id === track.id;
+    a.setAttribute('aria-current', on ? 'true' : 'false');
+    if (on) a.scrollIntoView({block:'nearest'});
+  }
+}
+function setDrawer(open) {
+  $('crate').classList.toggle('open', open);
+  $('crateToggle').setAttribute('aria-expanded', String(open));
+  if (open) $('q').focus({preventScroll:true});
+}
+
+/* ---------- header ---------- */
+function renderHeader() {
+  const t = track;
+  document.title = `${t.title} — Listening Bench`;
+  const ey = $('eyebrow'); ey.replaceChildren(h('em', null, `Track ${trackNo(t.id)}`), ` · ${t.album}${t.year ? ' · ' + t.year : ''}`);
+  $('title').textContent = t.title;
+  const cover = $('cover');
+  const fallback = h('div', {class:'fallback'}, h('span', null, t.year || ''), h('b', null, t.album || ''));
+  const img = h('img', {alt:`${t.album} cover`, src:'/cover/' + encodeURIComponent(t.id)});
+  img.addEventListener('error', () => img.replaceWith(fallback));
+  cover.replaceChildren(img);
+  renderFacts();
+}
+function renderFacts() {
+  const t = track, f = $('facts');
+  const weak = isNum(t.score) && t.score < .25;
+  const counts = {}; KEYS.forEach(k => counts[k] = 0);
+  if (data) data.entries.forEach(e => counts[statusOf(e)]++);
+  const n = data ? data.entries.length : 0;
+  const matchPct = n ? Math.round(counts[MATCH] / n * 100) : null;
+  f.replaceChildren(
+    fact('Length', fmt(t.duration)),
+    fact('Key vs chart', shiftText(t.shift)),
+    fact('Alignment', isNum(t.score) ? `${t.score.toFixed(2)}${weak ? ' · weak' : ''}` : '–', weak),
+    fact('Chart entries', data ? String(n) : '…'),
+    fact('Root & tones match', matchPct == null ? '…' : `${matchPct}%`),
+  );
+  const mix = $('mix'); mix.replaceChildren();
+  if (n) {
+    for (const k of KEYS) if (counts[k]) mix.append(h('i', {style:`flex-grow:${counts[k]};background:${STATUS[k].color}`, title:`${STATUS[k].label}: ${counts[k]}`}));
+    mix.setAttribute('aria-label', KEYS.map(k => `${STATUS[k].label} ${counts[k]}`).join(', '));
+  }
+  function fact(label, value, warn) { return h('div', null, h('dt', null, label), h('dd', {class: warn ? 'warn' : null}, value)); }
+}
+
+/* ---------- chips ---------- */
+function renderChips() {
+  const chips = $('chips'); chips.replaceChildren();
+  const counts = {}; KEYS.forEach(k => counts[k] = 0);
+  if (data) data.entries.forEach(e => counts[statusOf(e)]++);
+  for (const k of KEYS) {
+    chips.append(h('button', {class:'chip', style:`--c:${STATUS[k].color}`, 'aria-pressed': String(active.has(k)),
+      onclick: () => { active.has(k) ? active.delete(k) : active.add(k); applyFilter(); }},
+      h('i'), STATUS[k].label, h('span', null, counts[k])));
+  }
+}
+function applyFilter() {
+  const all = KEYS.every(k => active.has(k));
+  const diff = !active.has(MATCH) && KEYS.filter(k => k !== MATCH).every(k => active.has(k));
+  $('showAll').setAttribute('aria-pressed', String(all));
+  $('showDiff').setAttribute('aria-pressed', String(diff));
+  document.querySelectorAll('#chips .chip').forEach((c, i) => c.setAttribute('aria-pressed', String(active.has(KEYS[i]))));
+  if (data) data.entries.forEach((e, i) => entryEls[i] && entryEls[i].classList.toggle('muted', !active.has(statusOf(e))));
+  drawLens();
+}
+
+/* ---------- chart ---------- */
+function renderChart() {
+  const chart = $('chart');
+  chart.replaceChildren();
+  entryEls = [];
+  const sections = [];
+  let sec = null, bar = null;
+  data.entries.forEach((e, i) => {
+    const sk = `${e.chart}|${e.section}`;
+    if (!sec || sec.key !== sk) { sec = {key:sk, section:e.section, chart:e.chart, bars:[]}; sections.push(sec); bar = null; }
+    if (!bar || bar.bar !== e.bar) { bar = {bar:e.bar, items:[]}; sec.bars.push(bar); }
+    bar.items.push(i);
+  });
+  const multiChart = new Set(data.entries.map(e => e.chart)).size > 1;
+  chart.append(h('p', {style:'font-size:14px;line-height:1.45;color:var(--ink-2);margin:8px 0 0'},
+    'Lyrics and fingerings come from the chart. Chord estimates use the full mix, so a difference doesn’t necessarily mean the chart is wrong.',
+    track.shift ? ' Below, estimates are shown in the chart key, with the original estimate in parentheses.' : ''));
+  for (const s of sections) {
+    const bars = h('div', {class:'bars'});
+    for (const b of s.bars) {
+      const barEl = h('div', {class:'bar'}, h('span', {class:'bn'}, b.bar));
+      for (const i of b.items) barEl.append(entryEls[i] = entryNode(data.entries[i], i));
+      bars.append(barEl);
+    }
+    chart.append(h('section', {class:'section'},
+      h('p', {class:'section-label'}, h('b', null, `Section ${s.section}`), multiChart && s.chart ? s.chart.replace(/^\d+-/, '').replace(/-/g, ' ') : ''),
+      bars));
+  }
+  if (!data.entries.length) chart.append(h('p', {class:'status-msg'}, 'No chart entries for this track.'));
+}
+function entryNode(e, i) {
+  const st = statusOf(e), seekable = isNum(e.start);
+  const rep = e.written === '%';
+  const chord = e.resolved || e.written || '–';
+  const heard = isNC(e.mapped) ? (isNC(e.heard) ? (e.heard === 'N' ? 'No chord' : '–') : e.heard) : e.mapped;
+  const showRaw = e.heard && e.mapped && e.heard !== e.mapped && !isNC(e.heard);
+  const tip = [
+    `Bar ${e.bar}${rep ? ' (repeat of previous chord)' : ''}`,
+    `Written: ${e.written}${rep ? ' → ' + chord : ''}`,
+    `Heard: ${e.heard || '–'}${showRaw ? ` (in chart key: ${e.mapped})` : ''}`,
+    STATUS[st].label,
+    seekable ? `${fmt(e.start, 1)}–${fmt(e.end, 1)}` : 'Not placed in the recording',
+    e.voicing ? `Voicing ${e.voicing}` : '',
+  ].filter(Boolean).join('\n');
+  return h('button', {class:`entry${rep ? ' rep' : ''}${seekable ? '' : ' nots'}${active.has(st) ? '' : ' muted'}`,
+      style:`--c:${STATUS[st].color}`, 'data-i':i, title:tip,
+      'aria-label': `${chord}, ${e.lyric ? 'lyric ' + e.lyric + ', ' : ''}heard ${heard}, ${STATUS[st].label}${seekable ? ', at ' + fmt(e.start, 1) : ''}`},
+    h('span', {class:'e-time'}, seekable ? fmt(e.start, 1) : '–'),
+    h('span', {class:'e-chord'}, chord, rep ? h('sup', null, '%') : null),
+    h('span', {class:'e-heard'}, h('i'), heard, showRaw ? h('s', null, `(${e.heard})`) : null),
+    e.lyric ? h('span', {class:'e-lyric'}, e.lyric) : null,
+    e.voicing ? h('span', {class:'e-voicing'}, e.voicing) : null);
+}
+
+/* ---------- events ---------- */
+function renderEvents() {
+  const body = $('eventsBody'); body.replaceChildren(); eventRows = [];
+  data.events.forEach((ev, i) => {
+    const tr = h('tr', {class: isNC(ev.chord) ? 'nc' : null, 'data-t': ev.start, tabindex:'0'},
+      h('td', {class:'tc'}, fmt(ev.start, 1)), h('td', {class:'tc'}, fmt(ev.end, 1)),
+      h('td', {class:'ch'}, isNC(ev.chord) ? 'No chord' : ev.chord), h('td', {class:'alt'}, ev.alt && ev.alt !== 'N' ? ev.alt : '–'));
+    eventRows[i] = tr; body.append(tr);
+  });
+  $('logCount').textContent = `${data.events.length} timecoded estimates`;
+}
+
+/* ---------- waveform ---------- */
+function sizeCanvas(cv) {
+  const r = cv.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.round(r.width * dpr)), hh = Math.max(1, Math.round(r.height * dpr));
+  if (cv.width !== w || cv.height !== hh) { cv.width = w; cv.height = hh; }
+  return {w: r.width, h: r.height, dpr};
+}
+function buildWave() {
+  const {w, h: H, dpr} = sizeCanvas(waveCv);
+  const mk = (played) => {
+    const c = document.createElement('canvas'); c.width = waveCv.width; c.height = waveCv.height;
+    const g = c.getContext('2d'); g.scale(dpr, dpr);
+    const peaks = (data && data.peaks) || [], D = duration();
+    const laneH = 5, top = 0, waveH = H - laneH - 6, mid = top + waveH / 2;
+    const step = 3, n = Math.max(1, Math.floor(w / step));
+    g.fillStyle = played ? css('--ink') : css('--rule');
+    for (let i = 0; i < n; i++) {
+      let v = 0;
+      if (peaks.length) {
+        const a = Math.floor(i / n * peaks.length), b = Math.max(a + 1, Math.floor((i + 1) / n * peaks.length));
+        for (let j = a; j < b && j < peaks.length; j++) v = Math.max(v, Math.abs(+peaks[j] || 0));
+      }
+      const bh = Math.max(1, Math.min(1, v) * (waveH / 2 - 1));
+      g.fillRect(i * step, mid - bh, step - 1, bh * 2);
+    }
+    // status lane: where chart entries landed
+    if (data && D) {
+      const y = H - laneH;
+      g.fillStyle = alpha('#857a6a', .18); g.fillRect(0, y, w, laneH);
+      for (const e of data.entries) {
+        if (!isNum(e.start)) continue;
+        const x0 = e.start / D * w, x1 = (isNum(e.end) ? e.end : e.start + .5) / D * w;
+        g.fillStyle = played ? STATUS[statusOf(e)].color : alpha(STATUS[statusOf(e)].color, .55);
+        g.fillRect(x0, y, Math.max(1, x1 - x0 - .5), laneH);
+      }
+    }
+    return c;
+  };
+  waveLayers = {base: mk(false), played: mk(true)};
+}
+function drawWave() {
+  if (!waveLayers) return;
+  const g = waveCv.getContext('2d'), W = waveCv.width, H = waveCv.height;
+  const D = duration(), t = audio.currentTime || 0, dpr = W / waveCv.getBoundingClientRect().width || 1;
+  g.clearRect(0, 0, W, H);
+  g.drawImage(waveLayers.base, 0, 0);
+  const px = D ? Math.round(t / D * W) : 0;
+  if (px > 0) g.drawImage(waveLayers.played, 0, 0, px, H, 0, 0, px, H);
+  if (hoverX != null) { g.fillStyle = alpha('#1c1915', .35); g.fillRect(Math.round(hoverX * dpr), 0, dpr, H); }
+  g.fillStyle = css('--accent'); g.fillRect(px - dpr, 0, 2 * dpr, H);
+  waveEl.setAttribute('aria-valuemax', String(Math.round(D)));
+  waveEl.setAttribute('aria-valuenow', String(Math.round(t)));
+  waveEl.setAttribute('aria-valuetext', `${fmt(t)} of ${fmt(D)}`);
+}
+
+/* ---------- lens (close-up) ---------- */
+function drawLens() {
+  const {w, h: H, dpr} = sizeCanvas(lensCv);
+  const g = lensCv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, H);
+  if (!data) return;
+  const t = audio.currentTime || 0, pps = w / LENS_SPAN, t0 = t - LENS_SPAN * LENS_AT, t1 = t0 + LENS_SPAN;
+  const X = s => (s - t0) * pps;
+  const ink = css('--ink'), ink3 = css('--ink-3'), display = css('--display'), mono = css('--mono');
+  const rulerH = 16, gap = 6, rowH = (H - rulerH - gap * 3) / 2;
+  const yA = rulerH + gap, yB = yA + rowH + gap;
+  // ruler
+  g.font = `10px ${mono}`; g.textBaseline = 'middle'; g.fillStyle = ink3;
+  for (let s = Math.ceil(t0); s <= t1; s++) {
+    if (s < 0) continue;
+    const x = X(s);
+    g.fillRect(x, rulerH - (s % 5 ? 4 : 8), 1, s % 5 ? 4 : 8);
+    if (s % 2 === 0) g.fillText(fmt(s), x + 3, 7);
+  }
+  const block = (x0, x1, y, fill, edge, label, sub, faded) => {
+    if (x1 < 0 || x0 > w) return;
+    const bw = Math.max(2, x1 - x0 - 2);
+    g.globalAlpha = faded ? .25 : 1;
+    g.fillStyle = fill; roundRect(g, x0, y, bw, rowH, 3); g.fill();
+    g.fillStyle = edge; g.fillRect(x0, y, 3, rowH);
+    if (bw > 22) {
+      g.save(); g.beginPath(); g.rect(x0 + 4, y, bw - 6, rowH); g.clip();
+      g.fillStyle = ink; g.textBaseline = 'alphabetic';
+      const lx = Math.max(x0 + 9, Math.min(8, x1 - 40)), roomy = sub && rowH >= 38 && bw > 44;
+      g.font = `${Math.min(19, rowH * .46)}px ${display}`;
+      g.fillText(label, lx, y + (roomy ? rowH * .5 : rowH * .66));
+      if (roomy) { g.font = `10px ${mono}`; g.fillStyle = ink3; g.fillText(sub, lx, y + rowH - 6); }
+      g.restore();
+    }
+    g.globalAlpha = 1;
+  };
+  for (const e of data.entries) {
+    if (!isNum(e.start)) continue;
+    const end = isNum(e.end) ? e.end : e.start + .5;
+    if (end < t0 || e.start > t1) continue;
+    const c = STATUS[statusOf(e)].color;
+    block(X(e.start), X(end), yA, alpha(c, .2), c, e.resolved || e.written || '', e.lyric || '', !active.has(statusOf(e)));
+  }
+  for (const ev of data.events) {
+    if (ev.end < t0 || ev.start > t1) continue;
+    const nc = isNC(ev.chord);
+    block(X(ev.start), X(ev.end), yB, nc ? alpha('#857a6a', .08) : alpha('#1c1915', .09), nc ? alpha('#857a6a', .4) : ink, nc ? 'N' : ev.chord, ev.alt && ev.alt !== 'N' ? 'or ' + ev.alt : '');
+  }
+  // the past recedes; row tags sit in it
+  const px = X(t);
+  g.fillStyle = alpha('#e8dec9', .55); g.fillRect(0, rulerH, Math.max(0, px), H - rulerH);
+  g.font = `9.5px ${mono}`; g.textBaseline = 'middle';
+  for (const [y, txt] of [[yA, 'CHART'], [yB, 'ESTIMATE']]) {
+    const tw = g.measureText(txt).width + 10;
+    g.fillStyle = alpha('#1c1915', .82); roundRect(g, 6, y + 4, tw, 14, 7); g.fill();
+    g.fillStyle = '#f2ebdd'; g.fillText(txt, 11, y + 11.5);
+  }
+  // playhead
+  g.fillStyle = css('--accent'); g.fillRect(px - 1, 0, 2, H);
+  g.beginPath(); g.moveTo(px - 5, 0); g.lineTo(px + 5, 0); g.lineTo(px, 6); g.closePath(); g.fill();
+}
+function roundRect(g, x, y, w, hh, r) {
+  g.beginPath(); r = Math.min(r, w / 2, hh / 2);
+  g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + hh, r); g.arcTo(x + w, y + hh, x, y + hh, r);
+  g.arcTo(x, y + hh, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+
+/* ---------- playback sync ---------- */
+function findEntry(t) {
+  let best = -1;
+  if (!data) return best;
+  data.entries.forEach((e, i) => {
+    if (isNum(e.start) && e.start <= t && (isNum(e.end) ? t < e.end : true)) best = i;
+  });
+  return best;
+}
+function findEvent(t) {
+  if (!data) return -1;
+  for (let i = 0; i < data.events.length; i++) { const ev = data.events[i]; if (ev.start <= t && t < ev.end) return i; }
+  return -1;
+}
+function update() {
+  const t = audio.currentTime || 0, D = duration();
+  $('clock').replaceChildren(fmt(t, 1) + ' ', h('span', null, '/ ' + fmt(D)));
+  drawWave(); drawLens();
+  const ei = findEntry(t);
+  if (ei !== curEntry) {
+    if (entryEls[curEntry]) entryEls[curEntry].classList.remove('now');
+    curEntry = ei;
+    const e = data && data.entries[ei];
+    $('nowWritten').textContent = e ? (e.resolved || e.written) : '–';
+    if (entryEls[ei]) {
+      entryEls[ei].classList.add('now');
+      if (follow && !audio.paused && Date.now() > followHoldUntil) entryEls[ei].scrollIntoView({block:'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+    }
+  }
+  const vi = findEvent(t);
+  if (vi !== curEvent) {
+    if (eventRows[curEvent]) eventRows[curEvent].classList.remove('now');
+    curEvent = vi;
+    const ev = data && data.events[vi];
+    $('nowHeard').textContent = ev ? (isNC(ev.chord) ? 'No chord' : ev.chord) : '–';
+    if (eventRows[vi]) {
+      eventRows[vi].classList.add('now');
+      if ($('log').open && !audio.paused) {
+        const box = $('events'), r = eventRows[vi];
+        if (r.offsetTop < box.scrollTop + 30 || r.offsetTop > box.scrollTop + box.clientHeight - 40) box.scrollTop = r.offsetTop - box.clientHeight / 3;
+      }
+    }
+  }
+}
+function loop() { update(); raf = audio.paused ? 0 : requestAnimationFrame(loop); }
+function seek(t, play) {
+  const D = duration();
+  t = Math.max(0, D ? Math.min(D - .01, t) : t);
+  try { audio.currentTime = t; } catch (_) {}
+  if (play && audio.paused) togglePlay();
+  update();
+}
+function togglePlay() {
+  if (!track) return;
+  if (audio.paused) {
+    const p = audio.play();
+    if (p && p.catch) p.catch(err => { if (err.name !== 'AbortError') $('audioMsg').textContent = 'Audio could not start.'; });
+  } else audio.pause();
+}
+function jumpDiff(dir) {
+  if (!data) return;
+  const list = data.entries.map((e, i) => i).filter(i => {
+    const e = data.entries[i], st = statusOf(e);
+    return isNum(e.start) && st !== MATCH && active.has(st);
+  });
+  if (!list.length) { flashMsg('No differences in this view.'); return; }
+  const t = audio.currentTime || 0;
+  const ref = curEntry >= 0 ? curEntry : -1;
+  let target;
+  if (dir > 0) target = list.find(i => ref >= 0 ? i > ref : data.entries[i].start > t + .05) ?? list[0];
+  else target = [...list].reverse().find(i => ref >= 0 ? i < ref : data.entries[i].start < t - .05) ?? list[list.length - 1];
+  const e = data.entries[target];
+  seek(e.start + .01);
+  const el = entryEls[target];
+  if (el) {
+    el.scrollIntoView({block:'center', behavior:'smooth'});
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+    el.focus({preventScroll:true});
+  }
+}
+let msgTimer = 0;
+function flashMsg(s) { const m = $('audioMsg'); m.textContent = s; clearTimeout(msgTimer); msgTimer = setTimeout(() => { if (m.textContent === s) m.textContent = ''; }, 2600); }
+
+/* ---------- loading ---------- */
+function normalize(raw) {
+  const num = v => (v === null || v === '' || v === undefined || !isFinite(+v)) ? null : +v;
+  const entries = (raw.entries || []).map(e => ({...e, start: num(e.start), end: num(e.end),
+    written: e.written ?? '', resolved: e.resolved ?? '', lyric: e.lyric ?? '', voicing: e.voicing ?? '',
+    heard: e.heard ?? '', mapped: e.mapped ?? '', status: e.status || 'unresolved'}));
+  const events = (raw.events || []).map(ev => ({start: num(ev.start), end: num(ev.end), chord: ev.chord ?? '', alt: ev.alt ?? ''}))
+    .filter(ev => ev.start != null && ev.end != null).sort((a, b) => a.start - b.start);
+  return {entries, events, peaks: Array.isArray(raw.peaks) ? raw.peaks : []};
+}
+async function load(id) {
+  const meta = byId.get(id);
+  if (!meta) return;
+  if (track && track.id === id && data) return;
+  const token = ++loadToken;
+  audio.pause();
+  track = meta; data = null; waveLayers = null; curEntry = curEvent = -1; entryEls = []; eventRows = [];
+  app.classList.add('loading'); app.classList.remove('playing');
+  $('audioMsg').textContent = '';
+  $('nowWritten').textContent = $('nowHeard').textContent = '–';
+  renderHeader(); markCrate();
+  audio.src = '/audio/' + encodeURIComponent(id);
+  audio.load();
+  $('chart').replaceChildren(h('p', {class:'status-msg'}, 'Laying out the chart…'));
+  $('eventsBody').replaceChildren(); $('logCount').textContent = '';
+  bench.scrollTop = 0;
+  try {
+    const r = await fetch('/track/' + encodeURIComponent(id) + '.json');
+    if (!r.ok) throw new Error(r.status);
+    const raw = await r.json();
+    if (token !== loadToken) return;
+    data = normalize(raw);
+  } catch (err) {
+    if (token !== loadToken) return;
+    app.classList.remove('loading');
+    $('chart').replaceChildren(h('p', {class:'status-msg'}, 'This track’s comparison could not be loaded.'));
+    return;
+  }
+  app.classList.remove('loading');
+  renderFacts(); renderChips(); renderChart(); renderEvents(); applyFilter();
+  buildWave(); update();
+}
+function route() {
+  let id = decodeURIComponent(location.hash.slice(1));
+  if (!byId.has(id)) {
+    id = byId.has('01-02') ? '01-02' : (tracks[0] && tracks[0].id);
+    if (!id) return;
+    history.replaceState(null, '', '#' + encodeURIComponent(id));
+  }
+  load(id);
+}
+
+/* ---------- wiring ---------- */
+$('play').addEventListener('click', togglePlay);
+audio.addEventListener('play', () => { app.classList.add('playing'); $('play').setAttribute('aria-label', 'Pause'); if (!raf) loop(); });
+audio.addEventListener('pause', () => { app.classList.remove('playing'); $('play').setAttribute('aria-label', 'Play'); update(); });
+audio.addEventListener('ended', () => { app.classList.remove('playing'); update(); });
+audio.addEventListener('seeked', update);
+audio.addEventListener('timeupdate', () => { if (audio.paused) update(); });
+audio.addEventListener('loadedmetadata', () => { if (data) { buildWave(); update(); } });
+audio.addEventListener('error', () => { if (audio.getAttribute('src')) $('audioMsg').textContent = 'Audio unavailable for this track.'; });
+
+// waveform: click / drag to seek
+const xToTime = (el, x) => { const r = el.getBoundingClientRect(); return Math.max(0, Math.min(1, (x - r.left) / r.width)) * duration(); };
+let waveDrag = false;
+waveEl.addEventListener('pointerdown', e => { waveDrag = true; waveEl.setPointerCapture(e.pointerId); seek(xToTime(waveEl, e.clientX)); });
+waveEl.addEventListener('pointermove', e => {
+  const r = waveEl.getBoundingClientRect(); hoverX = e.clientX - r.left;
+  const ht = $('hovertime'); ht.textContent = fmt(xToTime(waveEl, e.clientX), 1); ht.style.left = Math.max(24, Math.min(r.width - 24, hoverX)) + 'px';
+  if (waveDrag) seek(xToTime(waveEl, e.clientX)); else drawWave();
+});
+waveEl.addEventListener('pointerup', () => { waveDrag = false; });
+waveEl.addEventListener('pointerleave', () => { hoverX = null; drawWave(); });
+
+// lens: drag like tape, click to jump
+let lensDrag = null;
+lensEl.addEventListener('pointerdown', e => { lensDrag = {x: e.clientX, t: audio.currentTime || 0, moved: false}; lensEl.setPointerCapture(e.pointerId); });
+lensEl.addEventListener('pointermove', e => {
+  if (!lensDrag) return;
+  const dx = e.clientX - lensDrag.x;
+  if (Math.abs(dx) > 3) lensDrag.moved = true;
+  if (lensDrag.moved) seek(lensDrag.t - dx / (lensEl.clientWidth / LENS_SPAN));
+});
+lensEl.addEventListener('pointerup', e => {
+  if (lensDrag && !lensDrag.moved) {
+    const r = lensEl.getBoundingClientRect();
+    seek((audio.currentTime || 0) + ((e.clientX - r.left) / r.width - LENS_AT) * LENS_SPAN);
+  }
+  lensDrag = null;
+});
+
+$('chart').addEventListener('click', e => {
+  const b = e.target.closest('.entry'); if (!b) return;
+  const en = data && data.entries[+b.dataset.i];
+  if (en && isNum(en.start)) { followHoldUntil = 0; seek(en.start + .01); }
+});
+$('eventsBody').addEventListener('click', e => { const tr = e.target.closest('tr'); if (tr) seek(+tr.dataset.t + .01); });
+$('eventsBody').addEventListener('keydown', e => { if (e.key === 'Enter') { const tr = e.target.closest('tr'); if (tr) { e.preventDefault(); seek(+tr.dataset.t + .01); } } });
+$('log').addEventListener('toggle', () => { if ($('log').open && eventRows[curEvent]) { const box = $('events'); box.scrollTop = eventRows[curEvent].offsetTop - box.clientHeight / 3; } });
+
+$('showAll').addEventListener('click', () => { active = new Set(KEYS); applyFilter(); });
+$('showDiff').addEventListener('click', () => { active = new Set(KEYS.filter(k => k !== MATCH)); applyFilter(); });
+$('nextMis').addEventListener('click', () => jumpDiff(1));
+$('prevMis').addEventListener('click', () => jumpDiff(-1));
+$('follow').addEventListener('click', () => { follow = !follow; $('follow').setAttribute('aria-pressed', String(follow)); followHoldUntil = 0; });
+['wheel', 'touchmove'].forEach(ev => bench.addEventListener(ev, () => { followHoldUntil = Date.now() + 4000; }, {passive: true}));
+
+$('q').addEventListener('input', () => renderCrate());
+$('q').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { const a = document.querySelector('.track'); if (a) { location.hash = a.getAttribute('href'); setDrawer(false); } }
+  if (e.key === 'Escape') { $('q').value = ''; renderCrate(); $('q').blur(); }
+});
+$('tracklist').addEventListener('click', e => { if (e.target.closest('.track')) setDrawer(false); });
+$('crateToggle').addEventListener('click', () => setDrawer(!$('crate').classList.contains('open')));
+$('backdrop').addEventListener('click', () => setDrawer(false));
+window.addEventListener('hashchange', route);
+
+document.addEventListener('keydown', e => {
+  const tag = (e.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === ' ' && tag !== 'button' && tag !== 'summary') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); seek((audio.currentTime || 0) + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : 5)); }
+  else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); jumpDiff(e.shiftKey ? -1 : 1); }
+  else if (e.key === '/') { e.preventDefault(); if (matchMedia('(max-width:860px)').matches) setDrawer(true); $('q').focus(); }
+  else if (e.key === 'Escape') setDrawer(false);
+});
+
+const deck = $('deck');
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--deck-h', deck.offsetHeight + 'px');
+  if (data) { buildWave(); update(); }
+}).observe(deck);
+
+/* ---------- boot ---------- */
+fetch('/tracks.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(list => {
+  tracks = (Array.isArray(list) ? list : []).filter(t => t && t.id != null).map(t => ({...t, id: String(t.id)}))
+    .sort((a, b) => a.id.localeCompare(b.id, undefined, {numeric: true}));
+  byId = new Map(tracks.map(t => [t.id, t]));
+  renderCrate(); route();
+}).catch(() => {
+  $('tracklist').replaceChildren(h('p', {class:'empty-crate'}, 'Track list unavailable.'));
+  $('chart').replaceChildren(h('p', {class:'status-msg'}, 'Could not reach the track list.'));
+});
+})();
+</script>
+</body>
+</html>
