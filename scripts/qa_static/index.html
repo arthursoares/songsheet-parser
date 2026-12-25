@@ -393,7 +393,11 @@
           <label for="pvMargins">Margins</label><output id="pvMarginsValue" for="pvMargins" aria-live="off">100%</output>
           <input type="range" id="pvMargins" min="50" max="150" step="5" value="100" aria-valuetext="100%" autocomplete="off">
         </div>
-        <button type="button" id="pvLayoutReset" class="tab" aria-label="Reset page layout to 100%">Reset</button>
+        <div class="pv-layout-item pv-layout-bars">
+          <label for="pvClassicBars">Bars per line</label>
+          <select id="pvClassicBars" autocomplete="off"><option value="">Auto</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option><option>13</option><option>14</option><option>15</option><option>16</option></select>
+        </div>
+        <button type="button" id="pvLayoutReset" class="tab" aria-label="Reset page layout">Reset</button>
       </div>
       <div id="pvSourceBar" class="cmctl hidden">
         <button type="button" id="cmCopy" class="btn-primary">Copy ChordMark</button>

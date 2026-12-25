@@ -323,6 +323,7 @@ function layoutPreview(fetch, saved = null) {
   control("pvLayout", { classList: { toggle: (name) => classes.delete(name) ? false : !!classes.add(name) } });
   control("pvLayoutToggle");
   control("pvLayoutReset");
+  control("pvClassicBars");
   Object.keys(LAYOUT).forEach((id) => { control(id); control(`${id}Value`); });
   app.elements.pvStyle.value = "classic";
   app.wireExport();
@@ -467,4 +468,84 @@ test("small screens keep a readable chart with the sliders folded behind the Lay
   assert.ok(css.indexOf("#pvLayoutToggle{display:none}") < start, "larger screens show the sliders without a button");
   assert.match(html, /id="pvLayoutToggle"[^>]*aria-expanded="false" aria-controls="pvLayout"/);
   assert.match(/<div class="pv-export-menu">([\s\S]*?)<\/div>/.exec(html)[1], /id="pvExportAlbum"/);
+});
+
+test("Bars per line is sent only when set, and only for Classic Songbook", async () => {
+  const requests = [];
+  const app = layoutPreview(async (path) => {
+    requests.push(path);
+    return path.startsWith("/api/export") ? { ok: false, status: 404, json: async () => ({ error: "test" }) } : response("Chart");
+  });
+  const song = JSON.stringify(app.state.doc);
+  await app.render();
+  assert.equal(app.elements.pvClassicBars.value, "");
+  assert.doesNotMatch(requests[0], /classicbars/);
+  app.loadFrame();
+  app.drag("pvClassicBars", 6);
+  assert.equal(app.timers.size, 0, "a single choice does not wait");
+  assert.equal(requests.length, 2);
+  assert.match(requests[1], /style=classic.*&bars=4&font=100&spacing=100&diagramsize=100&margins=100&classicbars=6$/);
+  assert.equal(app.elements.pvExportHtml.disabled, true);
+  await new Promise((done) => setImmediate(done));
+  app.loadFrame();
+  app.actions.pvExportHtml();
+  assert.match(requests.at(-1), /export-doc.*style=classic.*&bars=4&.*&classicbars=6$/);
+  await new Promise((done) => setImmediate(done));
+  app.actions.pvExportAlbum();
+  assert.match(requests.at(-1), /export-album.*&bars=4$/);
+  await new Promise((done) => setImmediate(done));
+  for (const style of ["fork", "target"]) {
+    app.elements.pvStyle.value = style;
+    await app.render();
+    assert.match(requests.at(-1), /&bars=4$/);
+  }
+  assert.equal(JSON.stringify(app.state.doc), song);
+});
+
+test("a newer Bars per line choice wins over a waiting slider and a late response", async () => {
+  const waiting = [];
+  const app = layoutPreview((path) => new Promise((done) => waiting.push({ path, done })));
+  app.drag("pvFont", 120);
+  app.drag("pvClassicBars", 3);
+  assert.equal(app.timers.size, 0, "the waiting slider render is folded in");
+  app.drag("pvClassicBars", 5);
+  assert.match(waiting[0].path, /&font=120&.*&classicbars=3$/);
+  assert.match(waiting[1].path, /&font=120&.*&classicbars=5$/);
+  waiting[1].done(response("five"));
+  await new Promise((done) => setImmediate(done));
+  waiting[0].done(response("three"));
+  await new Promise((done) => setImmediate(done));
+  assert.match(app.elements.previewFrame.srcdoc, /five$/);
+});
+
+test("Bars per line is restored, resets to Auto, and ignores unusable saved values", async () => {
+  const requests = [];
+  const fetch = async (path) => { requests.push(path); return response("Chart"); };
+  const app = layoutPreview(fetch, '{"font":100,"spacing":100,"diagramsize":100,"margins":100,"classicbars":16}');
+  assert.equal(app.elements.pvClassicBars.value, "16");
+  await app.render();
+  assert.match(requests.at(-1), /&classicbars=16$/);
+  app.drag("pvMargins", 90);
+  assert.equal(JSON.parse(app.store.get("qaClassicLayout")).classicbars, 16);
+  app.reset();
+  assert.equal(app.elements.pvClassicBars.value, "");
+  assert.equal("classicbars" in JSON.parse(app.store.get("qaClassicLayout")), false);
+  assert.doesNotMatch(requests.at(-1), /classicbars/);
+  app.drag("pvClassicBars", 2);
+  app.drag("pvClassicBars", "");
+  assert.doesNotMatch(requests.at(-1), /classicbars/);
+  for (const bad of ["0", "17", "4.5", '"4"', "null", "true", "[4]", "{}"]) {
+    const other = layoutPreview(fetch, `{"font":110,"classicbars":${bad}}`);
+    assert.equal(other.elements.pvClassicBars.value, "", bad);
+    assert.equal(other.elements.pvFontValue.textContent, "110%");
+  }
+  assert.equal(layoutPreview(fetch, "null").elements.pvClassicBars.value, "");
+});
+
+test("the Bars per line list is labelled and offers Auto then 1 to 16", () => {
+  const html = readFileSync(join(__dirname, "../../scripts/qa_static/index.html"), "utf8");
+  assert.match(html, /<label for="pvClassicBars">Bars per line<\/label>/);
+  const list = /<select id="pvClassicBars"[^>]*>(.*?)<\/select>/.exec(html)[1];
+  assert.deepEqual([...list.matchAll(/<option[^>]*>([^<]+)/g)].map((match) => match[1]),
+    ["Auto", ...Array.from({ length: 16 }, (_, index) => String(index + 1))]);
 });

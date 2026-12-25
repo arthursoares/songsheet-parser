@@ -1208,12 +1208,14 @@ def test_classic_routes_forward_only_known_layout_fields(tmp_path, monkeypatch, 
     for query in (
         "&font=120&spacing=90&diagramsize=110&margins=80&bars=6&color=red&layout=x",
         "&spacing=90",
+        "&bars=6&classicbars=3",
         "&bars=6&color=red",
     ):
         assert S.handle(method, route + query, body, root)[0] == 200
     assert calls == [
         {"layout": {"font": "120", "spacing": "90", "diagramsize": "110", "margins": "80"}},
         {"layout": {"spacing": "90"}},
+        {"layout": {"classicbars": "3"}},
         {},
     ]
 
@@ -1232,6 +1234,28 @@ def test_classic_layout_reaches_the_real_renderer_on_every_route(tmp_path):
     assert pages("&bars=6&color=red") == default
     variants = {pages(f"&{f}=110") for f in ("font", "spacing", "diagramsize", "margins")}
     assert len(variants | {default}) == 5
+
+
+def test_classic_bars_per_row_is_the_same_on_every_route_and_ignores_bars(tmp_path):
+    root = _corpus(tmp_path)
+    target = root / "1-album" / "01-song-one.json"
+    doc = json.loads(target.read_text())
+    doc["songs"][0]["sections"] = [{"bars": [[{"chord": "C"}] for _ in range(5)]}]
+    body = json.dumps(doc).encode()
+    target.write_bytes(body)
+
+    def page(query):
+        results = [S.handle(method, route + query, body, root) for method, route in CLASSIC_ROUTES]
+        assert [r[0] for r in results] == [200] * 4
+        assert len({r[2] for r in results}) == 1
+        return results[0][2]
+
+    auto = page("&bars=4")
+    assert auto.count(b"<br>") == 0
+    for query in ("&classicbars=0", "&classicbars=", "&classicbars=17", "&classicbars=x"):
+        assert page("&bars=4" + query) == auto
+    assert page("&bars=4&classicbars=2").count(b"<br>") == 2
+    assert page("&bars=8&classicbars=2") == page("&classicbars=2")
 
 
 def test_classic_style_leaves_album_export_on_the_lead_sheet(tmp_path, classic_calls):
