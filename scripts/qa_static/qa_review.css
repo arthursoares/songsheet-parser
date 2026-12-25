@@ -13,7 +13,9 @@ body>header .review-nav>.active{background:transparent;color:var(--text);font-we
 .review-nav small{display:block;color:var(--muted);font-size:12px;font-weight:400}
 /* One way into Review: the workspace button. */
 #chordReviewToggle{display:none}
-body[data-view=queue] :is(.key-tool,.edit-history,#saveBtn:not(.dirty)){display:none}
+body[data-view=queue] :is(.key-tool,#saveBtn:not(.dirty)){display:none}
+/* Song undo and redo appear only while there is an unsaved song edit to step through. */
+body[data-view=queue]:not([data-song-history=yes]) .edit-history{display:none}
 body[data-view=queue]:not([data-queue-scope=song]) #scanToggle{display:none}
 body[data-view=queue] .col.right{padding:0}
 body[data-view=queue] .col.right>.chord-workspace:has(>#reviewQueue){display:flex;flex-direction:column;overflow:hidden;padding:0}

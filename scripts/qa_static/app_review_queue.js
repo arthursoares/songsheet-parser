@@ -510,6 +510,7 @@
   function show(entering = true) {
     build();
     syncScope();
+    if (entering && typeof forgetUnsavedRedo === "function") forgetUnsavedRedo();
     if (q.writing) { paint(); return; }
     if (entering || q.stale || q.key !== scopeKey()) load();
     else paint();
@@ -1056,7 +1057,15 @@
       return;
     }
     if (typing) return;
-    if (command && key === "z" && !event.shiftKey) return take(() => window.HistoryUI?.undoLatest?.());
+    if (command && (key === "z" || key === "y") && !event.altKey) return take(() => {
+      if (q.writing) return say("Wait for the current decision to finish.", "error");
+      // An unsaved song edit, such as the note, is newer than any saved decision.
+      if (key === "y" || event.shiftKey) {
+        if (typeof hasUnsavedRedo === "function" && hasUnsavedRedo()) redo();
+        else say("There is no undone song edit to redo.");
+      } else if (typeof hasUnsavedUndo === "function" && hasUnsavedUndo()) undo();
+      else window.HistoryUI?.undoLatest?.();
+    });
     if (command || event.altKey) return;
     if (key === "?" || key === "/") return take(() => showShortcutDialog());
     if (key === "\\") return take(() => { if (q.scope === "song") toggleLayoutPane("pages"); });

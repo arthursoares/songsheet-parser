@@ -101,7 +101,7 @@ async function init() {
   $("tabBars").addEventListener("click", () => showView("bars"));
   $("tabLyrics").addEventListener("click", () => showView("lyrics"));
   $("tabReview").addEventListener("click", () => showView("review"));
-  $("tabDict").addEventListener("click", () => showView("dict"));
+  if (typeof Shell !== "object") $("tabDict").addEventListener("click", () => showView("dict"));
   $("tabHarmony").addEventListener("click", () => showView("harmony"));
   $("tabPreview").addEventListener("click", () => showView("preview"));
   $("tabJson").addEventListener("click", () => showView("json"));

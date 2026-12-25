@@ -55,6 +55,30 @@ test("the queue is the only main review entry; older tools sit in one menu", () 
   assert.deepEqual(opened, ["queue"], "Review returns from a tool, and does not reload an open queue");
 });
 
+test("Song opens the Dictionary directly and Review tools keep their own way in", () => {
+  const opened = [];
+  const state = { activeView: "bars", doc: {}, dirty: true };
+  const showView = (view) => { opened.push(view); state.activeView = view; Shell.sync(view); return true; };
+  const window = { ReviewQueue: { open: () => { opened.push("queue"); state.activeView = "queue"; return true; } } };
+  assert.match(/data-workspace="song"[\s\S]*?<\/div>/.exec(html)[0], /id="tabSongDict"[^>]*>Dictionary</);
+  withGlobals({ state, window, showView }, () => {
+    Shell.openDictionary("song");
+    assert.deepEqual(opened, ["dict"], "unsaved edits never meet the queue's save prompt");
+    assert.equal(Shell.workspaceOf("dict"), "song");
+    showView("harmony");
+    Shell.openWorkspace("song");
+    assert.equal(state.activeView, "dict", "Song returns to its last view");
+    Shell.openWorkspace("review");
+    assert.equal(opened.at(-1), "queue", "Review still goes through the queue");
+    Shell.openDictionary("review");
+    assert.equal(Shell.workspaceOf("dict"), "review");
+    Shell.openWorkspace("song");
+    assert.equal(Shell.workspaceOf("dict"), "song");
+    showView("bars");
+    Shell.openDictionary("review"); // Leave the shared module as other tests expect.
+  });
+});
+
 test("a blocked draft guard keeps the current workspace", () => {
   withGlobals({ state: { activeView: "dict", doc: {} }, window: {}, showView: () => false }, () =>
     assert.equal(Shell.openWorkspace("song"), false));

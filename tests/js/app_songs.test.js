@@ -899,3 +899,97 @@ test("a song that fails to load from the queue shows Retry in Bars, and Retry re
     } finally { removeLoadHarness(); }
   }
 });
+
+// The real save and undo code together, in the review queue, with held replies.
+function saveAndUndo() {
+  const nodes = new Map(), replies = [];
+  const node = (id) => nodes.get(id) || nodes.set(id, {
+    disabled: false, style: {}, options: [], classList: { toggle() {} },
+  }).get(id);
+  const context = vm.createContext({
+    document: { getElementById: node, body: { dataset: {} } }, window: {}, URLSearchParams,
+    localStorage: { getItem: () => null, setItem() {} }, reply: () => {
+      const pending = deferred();
+      replies.push(pending.resolve);
+      return pending.promise;
+    },
+  });
+  for (const name of ["app_core.js", "app_songs.js"]) {
+    vm.runInContext(fs.readFileSync(require.resolve(`../../scripts/qa_static/${name}`), "utf8"), context);
+  }
+  const run = (code) => vm.runInContext(code, context);
+  run(`rerenderAll = () => {}; api = () => reply();
+    Object.assign(state, { doc: { songs: [{ note: "start" }] }, album: "a", file: "s.json", activeView: "queue" });
+    state.savedSnapshot = JSON.stringify(state.doc);`);
+  const app = {
+    run,
+    edit: (text) => run(`pushUndo(); state.doc.songs[0].note = ${JSON.stringify(text)}; markDirty();`),
+    // Same rule as the queue's shortcuts: only step through unsaved edits.
+    undo: () => run("hasUnsavedUndo() && (undo(), true)"),
+    redo: () => run("hasUnsavedRedo() && (redo(), true)"),
+    save() {
+      const done = run("save()");
+      return async (reply = { ok: true }) => { replies.shift()(reply); await done; };
+    },
+    now: () => run("[state.doc.songs[0].note, state.dirty, hasUnsavedUndo(), hasUnsavedRedo()].join()"),
+  };
+  return app;
+}
+
+test("undo during a save never reaches past the previously saved edit", async () => {
+  const app = saveAndUndo();
+  app.edit("one");
+  await app.save()();
+  app.edit("two");
+  const finish = app.save();
+  assert.equal(app.undo(), true, "the note being saved can still be undone");
+  assert.equal(app.now(), "one,true,false,true");
+  await finish();
+  assert.equal(app.now(), "one,true,false,true");
+  assert.equal(app.undo(), false);
+  assert.equal(app.run("$('undoBtn').disabled"), true);
+  assert.equal(app.redo(), true);
+  assert.equal(app.now(), "two,false,false,false", "redo returns to what was saved");
+});
+
+test("a partial redo during a save does not turn saved edits into unsaved ones", async () => {
+  const app = saveAndUndo();
+  app.edit("one"); app.edit("two"); app.edit("three");
+  const finish = app.save();
+  app.undo(); app.undo(); app.redo();
+  await finish();
+  assert.equal(app.now(), "two,true,false,true");
+  app.redo();
+  assert.equal(app.now(), "three,false,false,false");
+});
+
+test("edits made after an undo during a save undo only back to the saved ones", async () => {
+  const app = saveAndUndo();
+  app.edit("one");
+  await app.save()();
+  app.edit("two");
+  let finish = app.save();
+  app.undo(); app.redo(); app.edit("three");
+  await finish();
+  finish = app.save(); // While this is pending, matching the saved file is not "clean".
+  assert.equal(app.undo(), true);
+  assert.equal(app.now(), "two,true,false,true");
+  await finish();
+  assert.equal(app.undo(), false);
+  app.edit("four");
+  assert.equal(app.undo(), true);
+  assert.equal(app.now(), "two,true,false,true");
+});
+
+test("a failed save leaves its edits undoable", async () => {
+  const app = saveAndUndo();
+  app.edit("one");
+  await app.save()();
+  app.edit("two"); app.edit("three");
+  const finish = app.save();
+  app.undo();
+  await finish({ ok: false, error: "conflict" });
+  assert.equal(app.undo(), true);
+  assert.equal(app.undo(), false);
+  assert.equal(app.run("state.doc.songs[0].note"), "one");
+});

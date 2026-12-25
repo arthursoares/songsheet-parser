@@ -25,11 +25,15 @@
     tabHarmony: "harmony", tabPreview: "preview",
   };
   const TOOL_NAMES = { chordReview: "Chord by chord", dict: "Dictionary", shapes: "Shapes" };
+  // The dictionary is both a Song view and a review tool. It is one view, shown
+  // in the workspace it was opened from, so Song never has to pass the queue.
+  let dictHome = "review";
   const last = { song: "bars", review: "chordReview", study: "harmony" };
   let drawerOpen = false;
   let drawerOpener = null;
 
   function workspaceOf(view) {
+    if (view === "dict") return dictHome;
     return Object.keys(WORKSPACES).find((name) => WORKSPACES[name].includes(view)) || "song";
   }
 
@@ -37,6 +41,13 @@
   function targetView(workspace, hasSong = true) {
     if (workspace === "review" && !hasSong) return "shapes";
     return last[workspace] || WORKSPACES[workspace][0];
+  }
+
+  function openDictionary(home) {
+    dictHome = home;
+    if (state.activeView !== "dict") return showView("dict");
+    sync();
+    return true;
   }
 
   function openView(view) {
@@ -56,7 +67,8 @@
     // From a review tool, Review leads back to the queue.
     if (workspace === "review") return state.activeView === "queue" ? true : openReview();
     if (workspaceOf(state.activeView) === workspace) return true;
-    return openView(targetView(workspace));
+    const view = targetView(workspace);
+    return view === "dict" ? openDictionary(workspace) : openView(view);
   }
 
   function matches(query) {
@@ -111,9 +123,11 @@
     for (const [id, name] of [["tabReview", "review"], ["tabJson", "json"]]) {
       $(id)?.setAttribute("aria-pressed", String(name === view));
     }
-    const tool = Object.keys(TOOL_NAMES).includes(view);
+    const tool = workspace === "review" && Object.keys(TOOL_NAMES).includes(view);
     $("reviewTools")?.classList.toggle("active", tool);
     if ($("reviewToolsLabel")) $("reviewToolsLabel").textContent = tool ? TOOL_NAMES[view] : "Other review tools";
+    $("dict")?.setAttribute("role", workspace === "song" ? "tabpanel" : "region");
+    if (typeof syncHistoryButtons === "function") syncHistoryButtons();
   }
 
   function wireMenus() {
@@ -143,6 +157,8 @@
     for (const id of ["tabQueue", "reviewStep", "workspaceShapes"]) {
       $(id)?.addEventListener("click", () => openView(TABS[id]));
     }
+    $("tabSongDict")?.addEventListener("click", () => openDictionary("song"));
+    $("tabDict")?.addEventListener("click", () => openDictionary("review"));
     $("songsBackdrop")?.addEventListener("click", () => setDrawer(false));
     $("songsList")?.addEventListener("click", (event) => {
       if (drawerOpen && event.target.closest(".song-row")) setDrawer(false);
@@ -210,7 +226,7 @@
   }
 
   return {
-    WORKSPACES, TABS, workspaceOf, targetView, openView, openWorkspace, openReview,
+    WORKSPACES, TABS, workspaceOf, targetView, openView, openDictionary, openWorkspace, openReview,
     sync, wire, setDrawer, drawerMode, singlePane, comparisonText,
     get drawerOpen() { return drawerOpen; },
   };

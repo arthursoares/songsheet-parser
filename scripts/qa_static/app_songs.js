@@ -330,12 +330,14 @@ function syncSaveAvailability() {
     button.disabled = Boolean(savePromise) || !state.doc;
     button.classList?.toggle("dirty", !!state.dirty);
   }
+  if (typeof syncHistoryButtons === "function") syncHistoryButtons();
 }
 
 async function saveOnce() {
   const status = $("saveStatus");
   const submittedDoc = state.doc;
   const submittedJson = JSON.stringify(submittedDoc);
+  const submittedSteps = typeof undoSteps === "function" ? undoSteps() : null;
   const submittedGeneration = loadGeneration;
   const submittedAlbum = state.album;
   const submittedFile = state.file;
@@ -369,7 +371,11 @@ async function saveOnce() {
       state.songRevision = res.revision;
     }
     const current = sameSong();
-    if (current) state.savedSnapshot = submittedJson;
+    if (current) {
+      state.savedSnapshot = submittedJson;
+      // Undo may have removed some of these since; what is left is still saved.
+      if (submittedSteps) savedSteps = submittedSteps;
+    }
     // Compare with what reached the disk: edits or Undo may have landed meanwhile.
     const unchanged = current && JSON.stringify(state.doc) === submittedJson;
     if (unchanged) {

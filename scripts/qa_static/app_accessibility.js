@@ -1,7 +1,7 @@
 // Static accessibility wiring; view changes still pass through showView's draft guards.
 function wireAccessibility() {
   const panels = {
-    tabBars: "bars", tabLyrics: "lyrics", tabHarmony: "harmony", tabPreview: "preview",
+    tabBars: "bars", tabLyrics: "lyrics", tabSongDict: "dict", tabHarmony: "harmony", tabPreview: "preview",
   };
   // One tab list per workspace that has equal views; arrows stay inside it.
   document.querySelectorAll(".viewtabs").forEach((tablist) => {
@@ -30,7 +30,7 @@ function wireAccessibility() {
       });
     });
   });
-  for (const [id, label] of [["review", "Finish song"], ["json", "Song JSON"], ["dict", "Song dictionary"]]) {
+  for (const [id, label] of [["review", "Finish song"], ["json", "Song JSON"]]) {
     $(id)?.setAttribute("role", "region");
     $(id)?.setAttribute("aria-label", label);
   }

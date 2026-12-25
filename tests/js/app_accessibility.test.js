@@ -30,7 +30,7 @@ test("each workspace tab list wraps, skips disabled tabs and does not activate d
   assert.equal(song.attributes.role, "tablist");
   assert.equal(node("bars").attributes["aria-labelledby"], "tabBars");
   assert.equal(node("preview").attributes["aria-labelledby"], "tabPreview");
-  assert.equal(node("dict").attributes.role, "region");
+  assert.equal(node("review").attributes.role, "region");
   assert.equal(node("review").attributes.role, "region");
   function key(tab, key) {
     let prevented = false;

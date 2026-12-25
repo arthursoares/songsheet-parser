@@ -256,3 +256,184 @@ test("a delayed frame load does not clear a source failure", async () => {
   assert.match(app.elements.pvPreviewMsg.textContent, /source unavailable/);
   assert.equal(app.elements.pvPreviewMsg.dataset.kind, "error");
 });
+
+test("Classic Songbook puts the layout options away and gives them back unchanged", async () => {
+  const requests = [];
+  const app = preview(async (path) => {
+    requests.push(path);
+    return path.startsWith("/api/export") ? { ok: false, status: 404, json: async () => ({ error: "test" }) } : response("Chart");
+  });
+  const ids = ["pvDict", "pvBars", "pvDiagrams"], labels = ids.map(() => ({ hidden: false }));
+  ids.forEach((id, i) => { app.elements[id].closest = () => labels[i]; });
+  Object.assign(app.elements.pvDict, { value: "per_name" });
+  Object.assign(app.elements.pvBars, { value: "6" });
+  Object.assign(app.elements.pvDiagrams, { value: "both" });
+  app.elements.pvStyle.value = "classic";
+  app.elements.pvSource.checked = true;
+  await app.render();
+  app.loadFrame();
+  assert.match(requests[0], /render-doc[?]style=classic&/);
+  assert.match(requests[1], /chordmark-doc/, "source still works");
+  assert.deepEqual(labels.map((label) => label.hidden), [true, true, true]);
+  assert.deepEqual(ids.map((id) => app.elements[id].disabled), [true, true, true]);
+
+  app.wireExport();
+  app.actions.pvExportHtml();
+  await new Promise((done) => setImmediate(done));
+  assert.match(requests.at(-1), /export-doc.*style=classic/);
+  app.actions.pvExportAlbum();
+  await new Promise((done) => setImmediate(done));
+  assert.match(requests.at(-1), /export-album.*dict=per_name&diagrams=both&bars=6/);
+  assert.doesNotMatch(requests.at(-1), /classic/);
+
+  app.elements.pvStyle.value = "target";
+  await app.render();
+  assert.deepEqual(labels.map((label) => label.hidden), [false, false, false]);
+  assert.deepEqual(ids.map((id) => app.elements[id].disabled), [false, false, false]);
+  assert.deepEqual(ids.map((id) => app.elements[id].value), ["per_name", "6", "both"]);
+  app.elements.pvStyle.value = "fork";
+  await app.render();
+  assert.deepEqual(ids.map((id) => app.elements[id].disabled), [true, false, false]);
+});
+
+test("the style list offers Classic Songbook last", () => {
+  const html = readFileSync(join(__dirname, "../../scripts/qa_static/index.html"), "utf8");
+  const select = /<select id="pvStyle">(.*?)<\/select>/.exec(html)[1];
+  assert.deepEqual([...select.matchAll(/value="(\w+)">([^<]+)/g)].map((m) => [m[1], m[2]]),
+    [["fork", "Chord Chart"], ["target", "Lead Sheet"], ["classic", "Classic Songbook"]]);
+});
+
+const LAYOUT = { pvFont: "font", pvSpacing: "spacing", pvDiagramSize: "diagramsize", pvMargins: "margins" };
+
+function layoutPreview(fetch, saved = null) {
+  const store = new Map(saved ? [["qaClassicLayout", saved]] : []);
+  const timers = new Map();
+  let nextTimer = 0;
+  const app = preview(fetch, {}, {
+    localStorage: { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) },
+    setTimeout: (callback) => { timers.set(++nextTimer, callback); return nextTimer; },
+    clearTimeout: (id) => timers.delete(id),
+  });
+  const events = {};
+  const control = (id, extra = {}) => {
+    app.elements[id] = { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; },
+      addEventListener: (_event, handler) => { events[id] = handler; }, ...extra };
+  };
+  control("pvLayout");
+  control("pvLayoutReset");
+  Object.keys(LAYOUT).forEach((id) => { control(id); control(`${id}Value`); });
+  app.elements.pvStyle.value = "classic";
+  app.wireExport();
+  return { ...app, store, timers, reset: () => events.pvLayoutReset(),
+    drag: (id, value) => { app.elements[id].value = String(value); events[id](); },
+    tick: async () => {
+      const pending = [...timers.values()];
+      timers.clear();
+      pending.forEach((callback) => callback());
+      await new Promise((done) => setImmediate(done));
+    } };
+}
+
+test("layout sliders appear and send their values only for Classic Songbook", async () => {
+  const requests = [];
+  const app = layoutPreview(async (path) => { requests.push(path); return response("Chart"); });
+  await app.render();
+  assert.equal(app.elements.pvLayout.hidden, false);
+  assert.match(requests[0], /style=classic.*&font=100&spacing=100&diagramsize=100&margins=100$/);
+  for (const style of ["fork", "target"]) {
+    app.elements.pvStyle.value = style;
+    await app.render();
+    assert.equal(app.elements.pvLayout.hidden, true);
+    assert.doesNotMatch(requests.at(-1), /font=|spacing=|diagramsize=|margins=/);
+  }
+});
+
+test("a drag renders once with the last value, holds exports, and leaves the song alone", async () => {
+  const requests = [];
+  const app = layoutPreview(async (path) => {
+    requests.push(path);
+    return path.startsWith("/api/export") ? { ok: false, status: 404, json: async () => ({ error: "test" }) }
+      : response(path.startsWith("/api/render-doc") ? "Chart" : "C . . .");
+  });
+  const song = JSON.stringify(app.state.doc);
+  app.elements.pvSource.checked = true;
+  await app.render();
+  app.loadFrame();
+  let scrolled = null;
+  app.elements.previewFrame.contentWindow = { scrollY: 420, scrollTo: (_x, y) => { scrolled = y; } };
+  requests.length = 0;
+  app.drag("pvFont", 105);
+  app.drag("pvFont", 115);
+  assert.equal(app.elements.pvFontValue.textContent, "115%");
+  assert.equal(app.elements.pvFont.attributes["aria-valuetext"], "115%");
+  assert.equal(app.elements.pvExportHtml.disabled, true);
+  app.actions.pvExportHtml();
+  assert.equal(requests.length, 0);
+  await app.tick();
+  assert.equal(app.elements.cmSource.value, "C . . .");
+  assert.equal(requests.length, 1, "the unchanged source is not fetched again");
+  assert.match(requests[0], /render-doc.*&font=115&/);
+  assert.equal(app.elements.previewFrame.style.opacity, "1", "no flicker while dragging");
+  app.loadFrame();
+  assert.equal(scrolled, 420);
+  app.actions.pvExportHtml();
+  assert.match(requests.at(-1), /export-doc.*style=classic.*&font=115&spacing=100&diagramsize=100&margins=100$/);
+  assert.equal(JSON.stringify(app.state.doc), song);
+  assert.equal(app.state.dirty, undefined);
+});
+
+test("a response from before the latest slider move is ignored", async () => {
+  const waiting = [];
+  const app = layoutPreview((path) => new Promise((done) => waiting.push({ path, done })));
+  const first = app.render();
+  app.drag("pvMargins", 60);
+  waiting[0].done(response("old margins"));
+  await first;
+  assert.equal(app.elements.previewFrame.srcdoc, undefined);
+  assert.equal(app.elements.pvExportHtml.disabled, true);
+  await app.tick();
+  assert.match(waiting[1].path, /margins=60$/);
+  waiting[1].done(response("new margins"));
+  await new Promise((done) => setImmediate(done));
+  assert.match(app.elements.previewFrame.srcdoc, /new margins$/);
+});
+
+test("leaving Preview or changing style drops a waiting slider render", async () => {
+  const requests = [];
+  const app = layoutPreview(async (path) => { requests.push(path); return response("Chart"); });
+  app.drag("pvSpacing", 140);
+  app.state.activeView = "bars";
+  await app.tick();
+  assert.equal(requests.length, 0);
+  app.state.activeView = "preview";
+  app.drag("pvSpacing", 150);
+  app.elements.pvStyle.value = "target";
+  await app.render();
+  await app.tick();
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /style=target/);
+});
+
+test("layout preferences are restored, checked, and reset", async () => {
+  const requests = [];
+  const app = layoutPreview(async (path) => { requests.push(path); return response("Chart"); },
+    '{"font":120,"spacing":9000,"diagramsize":"90","margins":70}');
+  await app.render();
+  assert.match(requests[0], /&font=120&spacing=100&diagramsize=100&margins=70$/);
+  assert.equal(app.elements.pvMargins.value, "70");
+  app.reset();
+  assert.deepEqual(JSON.parse(app.store.get("qaClassicLayout")), { font: 100, spacing: 100, diagramsize: 100, margins: 100 });
+  await app.tick();
+  assert.match(requests.at(-1), /&font=100&spacing=100&diagramsize=100&margins=100$/);
+  app.reset();
+  assert.equal(app.timers.size, 0, "resetting the defaults does nothing");
+  assert.match((layoutPreview(async () => response("Chart"), "not json")).elements.pvFontValue.textContent, /^100%$/);
+});
+
+test("each layout slider is labelled and keeps to the range the server accepts", () => {
+  const html = readFileSync(join(__dirname, "../../scripts/qa_static/index.html"), "utf8");
+  for (const [id, low, high] of [["pvFont", 80, 130], ["pvSpacing", 70, 160], ["pvDiagramSize", 75, 125], ["pvMargins", 50, 150]]) {
+    assert.match(html, new RegExp(`<label for="${id}">[^<]+</label>`));
+    assert.match(html, new RegExp(`<input type="range" id="${id}" min="${low}" max="${high}" step="5" value="100"`));
+  }
+});

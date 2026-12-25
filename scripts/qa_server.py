@@ -83,6 +83,11 @@ def _target_render_options(params):
     }
 
 
+def _classic_layout(params):
+    """The classic style's layout fields from the query; render_classic validates values."""
+    return {k: params[k] for k in ("font", "spacing", "diagramsize", "margins") if k in params}
+
+
 def _song_meta(path: Path):
     """Status + voicing-audit summary for the sidebar. Never raises.
 
@@ -235,7 +240,7 @@ def _attach(stem: str, ext: str):
 
 
 def _render_html_for_export(target: Path, params):
-    """Build the export HTML for a single song (style=target default, or fork).
+    """Build the export HTML for a single song (style=target default, classic, or fork).
 
     Returns (html_str, None) on success or (None, error_3tuple) on failure.
     """
@@ -243,6 +248,8 @@ def _render_html_for_export(target: Path, params):
         result = render_song_html(
             target, bars_per_line=_bars_per_line(params), diagram_layout=_diagram_layout(params)
         )
+    elif params.get("style") == "classic":
+        result = render_classic_html(target, _classic_layout(params))
     else:
         result = render_target_html(target, **_target_render_options(params))
     # render_*_html return (200, "text/html", bytes); surface any non-200 as error
@@ -257,6 +264,8 @@ def _render_doc_html_for_export(doc, params):
         result = render_song_doc(
             doc, bars_per_line=_bars_per_line(params), diagram_layout=_diagram_layout(params)
         )
+    elif params.get("style") == "classic":
+        result = render_classic_doc(doc, _classic_layout(params))
     else:
         result = render_target_doc(doc, **_target_render_options(params))
     if result[0] != 200:
@@ -356,13 +365,15 @@ def _h_chordmark(req, album, file):
 
 
 def _h_render_doc(req):
-    """?style=target|fork&dict=&diagrams=&bars= — render from a POSTed doc.
+    """?style=target|classic|fork&dict=&diagrams=&bars= — render from a POSTed doc.
 
     Live preview of UNSAVED edits: body is the in-memory document. Never writes.
     """
     doc, err = _load_doc(req.body)
     if err is not None:
         return err
+    if req.params.get("style") == "classic":
+        return render_classic_doc(doc, _classic_layout(req.params))
     options = _target_render_options(req.params)
     fork = None
     if req.params.get("style") == "fork":
@@ -524,12 +535,14 @@ def _h_convert(req):
 
 
 def _h_render(req, album, file):
-    """ChordMark HTML rendered via the fork (or style=target)."""
+    """ChordMark HTML rendered via the fork (or style=target|classic)."""
     target, err = _existing_song(req.root, album, file)
     if err is not None:
         return err
     if req.params.get("style") == "target":
         return render_target_html(target, **_target_render_options(req.params))
+    if req.params.get("style") == "classic":
+        return render_classic_html(target, _classic_layout(req.params))
     return render_song_html(
         target, bars_per_line=_bars_per_line(req.params), diagram_layout=_diagram_layout(req.params)
     )
@@ -1181,6 +1194,31 @@ def render_target_html(
         bars_per_line=bars_per_line,
         diagram_layout=diagram_layout,
     )
+
+
+def render_classic_doc(doc, layout=None):
+    """Render a document dict to the classic songbook HTML (pure Python, no fork).
+
+    layout holds the requested layout fields; none requested means the renderer's defaults.
+    """
+    try:
+        import render_classic
+
+        if not doc.get("songs"):
+            return _html_error("no songs in document")
+        options = {"layout": layout} if layout else {}
+        return 200, "text/html", render_classic.render_song(doc, **options).encode()
+    except Exception as e:  # noqa: BLE001
+        return _html_error(f"classic render failed: {e}")
+
+
+def render_classic_html(song_path: Path, layout=None):
+    """Render a saved song to the classic songbook HTML."""
+    try:
+        doc = json.loads(song_path.read_text())
+    except Exception as e:  # noqa: BLE001
+        return _html_error(f"classic render failed: {e}")
+    return render_classic_doc(doc, layout)
 
 
 def _render_album_songbook_html(album_dir: Path, album: str, params):

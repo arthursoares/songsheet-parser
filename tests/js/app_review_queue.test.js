@@ -435,3 +435,84 @@ test("leaving Review while the song loads cancels the jump and keeps the chosen 
   assert.deepEqual(seen.jumps, []);
   assert.deepEqual(seen.shown, ["harmony"]);
 });
+
+// The real undo code, with the queue's shortcuts on top of it.
+function withUndo() {
+  const vm = require("node:vm"), { readFileSync } = require("node:fs");
+  const nodes = new Map(), body = { dataset: {} };
+  const node = (id) => nodes.get(id) || nodes.set(id, { disabled: false, style: {}, classList: { toggle() {} } }).get(id);
+  const context = vm.createContext({ document: { getElementById: node, body }, window: {} });
+  vm.runInContext(readFileSync(join(__dirname, "../../scripts/qa_static/app_core.js"), "utf8") + "\nrerenderAll = () => {};", context);
+  const run = (code) => vm.runInContext(code, context);
+  run(`state.activeView = "queue"; state.doc = { songs: [{}] }; state.savedSnapshot = JSON.stringify(state.doc);`);
+  for (const name of ["hasUnsavedUndo", "hasUnsavedRedo", "forgetUnsavedRedo", "undo", "redo"]) globalThis[name] = context[name];
+  let batches = 0;
+  window.HistoryUI = { undoLatest: () => { batches += 1; } };
+  const press = (key, extra = {}, typing = false) => {
+    let prevented = false;
+    Q.onKey({ key, metaKey: true, target: {}, preventDefault() { prevented = true; }, ...extra }, typing);
+    return prevented;
+  };
+  return {
+    run, press, body, node, batches: () => batches, note: () => run("state.doc.songs[0].note"),
+    edit: (text) => run(`pushUndo(); state.doc.songs[0].note = ${JSON.stringify(text)}; markDirty();`),
+    save: () => run("state.savedSnapshot = JSON.stringify(state.doc); state.dirty = false; syncHistoryButtons();"),
+    shown: () => [body.dataset.songHistory, !node("undoBtn").disabled, !node("redoBtn").disabled],
+    end() { for (const name of ["hasUnsavedUndo", "hasUnsavedRedo", "forgetUnsavedRedo", "undo", "redo"]) delete globalThis[name]; },
+  };
+}
+
+test("undo in the queue reverts the unsaved note first, then falls back to saved decisions", () => {
+  const h = withUndo();
+  try {
+    h.press("z");
+    assert.equal(h.batches(), 1);
+    h.edit("first");
+    assert.deepEqual(h.shown(), ["yes", true, false]);
+    assert.equal(h.press("z"), true);
+    assert.equal(h.note(), undefined);
+    assert.equal(h.batches(), 1);
+    assert.deepEqual(h.shown(), ["yes", false, true], "redo stays offered after undo");
+    h.press("z", { shiftKey: true });
+    assert.equal(h.note(), "first");
+    h.press("z"); h.press("y");
+    assert.equal(h.note(), "first");
+    h.press("z"); h.press("z");
+    assert.equal(h.batches(), 2, "nothing unsaved is left");
+  } finally { h.end(); }
+});
+
+test("saved edits still on the undo stack are never mistaken for the recent one", () => {
+  const h = withUndo();
+  try {
+    h.edit("saved"); h.save();
+    assert.deepEqual(h.shown(), ["no", false, false]);
+    h.press("z");
+    assert.equal(h.batches(), 1);
+    assert.equal(h.note(), "saved");
+    h.edit("recent");
+    h.press("z");
+    assert.equal(h.note(), "saved");
+    h.press("z", { shiftKey: true }); // Redo, then the file changes on disk.
+    h.run("state.savedSnapshot = null");
+    h.press("z"); h.press("z");
+    assert.equal(h.note(), "saved", "a disk conflict does not open older saved edits to undo");
+    assert.equal(h.batches(), 2);
+  } finally { h.end(); }
+});
+
+test("typing keeps native undo, and a redo from Chart is not offered in the queue", () => {
+  const h = withUndo();
+  try {
+    h.edit("typed");
+    assert.equal(h.press("z", {}, true), false, "the browser handles it");
+    assert.equal(h.note(), "typed");
+    h.press("z");
+    h.run("forgetUnsavedRedo()");
+    assert.deepEqual(h.shown(), ["no", false, false]);
+    h.press("z", { shiftKey: true });
+    assert.equal(h.note(), undefined);
+    h.run('state.activeView = "bars"; syncHistoryButtons()');
+    assert.deepEqual(h.shown(), ["yes", false, true], "Chart can still redo it");
+  } finally { h.end(); }
+});
