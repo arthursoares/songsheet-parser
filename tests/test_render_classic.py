@@ -17,12 +17,19 @@ def _body(html):
 
 
 def _units(html):
-    """(chord, lyric) for each unit in reading order, tags removed."""
+    """(chord, lyric) for each unit in reading order, dividers and tags removed."""
     found = re.findall(
-        r'<span class="unit"><span class="ch[^>]*>(.*?)</span><span class="ly[^>]*><span>(.*?)</span>',
+        r'<span class="unit(?: end)?">(?:<span class="lane">)?<span class="ch[^>]*>(.*?)</span>'
+        r'.*?<span class="ly[^>]*><span>(.*?)</span>',
         html,
     )
     return [(re.sub(r"<[^>]+>", "", chord), lyric) for chord, lyric in found]
+
+
+def _chords(html):
+    """The chord line as read, dividers included."""
+    found = re.findall(r'<span class="ch[^>]*>(.*?)</span>', html)
+    return " ".join(re.sub(r"<[^>]+>", "", chord) for chord in found if chord)
 
 
 def _words(html):
@@ -30,6 +37,11 @@ def _words(html):
         "".join(lyric for _, lyric in _units(chunk))
         for chunk in html.split('<span class="word">')[1:]
     ]
+
+
+def _extended(html):
+    """Whether a held-word line follows each unit's lyric."""
+    return [kind == "ly join" for kind in re.findall(r'<span class="(ly(?: join)?)">', html)]
 
 
 def test_page_is_standalone_and_input_is_unchanged():
@@ -61,9 +73,46 @@ def test_chords_stay_on_their_first_syllable_in_bar_order():
             [{"chord": "F", "text": "home"}],
         )
     )
-    assert _units(html) == [("C", "Small"), ("G7", "boats"), ("/", "drift"), ("F", "home")]
+    assert _units(html) == [("C", "Small"), ("G7", "boats"), ("%", "drift"), ("F", "home")]
     assert re.findall(r'data-bar="(\d+)"', html) == ["1", "1", "2", "3"]
-    assert 'class="ch repeat"' in html
+    assert 'class="ch repeat' in html
+
+
+def test_every_bar_is_between_dividers():
+    html = rc.render_song(
+        _doc(
+            [{"chord": "Cm7"}, {"chord": "Dm7/G"}],
+            [{"chord": "G7", "text": "one two three four"}],
+            [{"chord": "%"}],
+            [],
+            [{"chord": "F"}],
+        )
+    )
+    assert _chords(html) == "/ Cm7 Dm7/G / G7 / % / / F /"
+    bars = _body(html).split('<span class="bar">')[1:]
+    assert len(bars) == 5
+    # Both ends of each bar can show a slash; only the first opening one is text.
+    assert [bar.count('class="slash') for bar in bars] == [2] * 5
+    assert [bar.count('class="slash again"') for bar in bars] == [0, 1, 1, 1, 1]
+
+
+def test_dividers_sit_in_the_chord_line_and_leave_the_lyric_line_free():
+    html = rc.render_song(_doc([{"chord": "C", "text": "one two"}], [{"chord": "G", "text": "x"}]))
+    slash = '<span class="slash"><span class="ch">/</span></span>'
+    # Closing divider: beside the last chord lane, above the last word's own lyric.
+    assert f'<span class="ch"></span>{slash}</span><span class="ly"><span>two</span>' in html
+    assert [lyric for _, lyric in _units(html)] == ["one", "two", "x"]
+    assert _body(html).count('<span class="ly') == 3
+    assert _body(html).count('<span class="hold"><span class="slash') == 2
+
+
+def test_each_labelled_section_opens_and_closes_its_own_bars():
+    doc = _doc()
+    doc["songs"][0]["sections"] = [
+        {"label": "A", "bars": [[{"chord": "C"}], [{"chord": "%"}]]},
+        {"label": "B", "bars": [[{"chord": "F"}]]},
+    ]
+    assert _chords(rc.render_song(doc)) == "/ C / % / / F /"
 
 
 def test_long_fragment_flows_word_by_word_after_the_chord():
@@ -90,8 +139,32 @@ def test_word_continues_across_bars_and_silent_chords():
             [{"chord": "G", "text": "tern light"}],
         )
     )
-    assert _words(html) == ["lantern", "light"]
-    assert _body(html).count('class="ly join"') == 2
+    assert _units(html) == [("C", "lan"), ("%", ""), ("G", "tern"), ("", "light")]
+    assert _extended(html) == [True, True, False, False]
+
+
+def test_word_continues_within_a_bar_without_a_divider():
+    html = rc.render_song(
+        _doc([{"chord": "C", "text": "lan-"}, {"chord": "%"}, {"chord": "G", "text": "tern"}])
+    )
+    assert _words(html) == ["lantern"]
+    assert _extended(html) == [True, True, False]
+
+
+def test_held_word_runs_through_blank_bars_and_from_its_own_last_syllable():
+    html = rc.render_song(
+        _doc([{"chord": "C", "text": "the lan-"}], [], [{"chord": "G", "text": "tern"}])
+    )
+    assert _units(html) == [("C", "the"), ("", "lan"), ("", ""), ("G", "tern")]
+    assert _extended(html) == [False, True, True, False]
+
+
+def test_lyricless_chord_between_whole_words_is_not_joined_or_filled():
+    html = rc.render_song(
+        _doc([{"chord": "C", "text": "sea"}, {"chord": "%"}], [{"chord": "G", "text": "wind"}])
+    )
+    assert _units(html) == [("C", "sea"), ("%", ""), ("G", "wind")]
+    assert _extended(html) == [False, False, False]
 
 
 def test_word_continues_across_an_unlabeled_page_boundary():
@@ -100,7 +173,9 @@ def test_word_continues_across_an_unlabeled_page_boundary():
         {"label": None, "bars": [[{"chord": "C", "text": "lan-"}]]},
         {"label": None, "bars": [[{"chord": "G", "text": "tern"}]]},
     ]
-    assert _words(rc.render_song(doc)) == ["lantern"]
+    html = rc.render_song(doc)
+    assert _words(html) == ["lan", "tern"]
+    assert _extended(html) == [True, False]
 
 
 def test_final_and_ordinary_hyphens_are_kept():
@@ -246,3 +321,27 @@ def test_large_diagrams_use_shorter_rows_instead_of_being_squeezed():
 
     assert rows() == rows(diagramsize=75) == rows(margins=150) == [7]
     assert rows(diagramsize=125) == [4, 3]
+
+
+@pytest.mark.parametrize(
+    "bars",
+    [
+        [[{"chord": "Cm7"}, {"chord": "Dm7"}], [{"chord": "%"}]],
+        [[{"chord": "C", "text": "la"}, {"chord": "%", "text": "la"}]],
+    ],
+)
+def test_legend_explains_the_repeat_sign_once_before_the_chart(bars):
+    body = _body(rc.render_song(_doc(*bars)))
+    legend = '<p class="legend">% = repeat the previous chord</p>'
+    assert body.count(legend) == 1
+    assert body.index(legend) < body.index('<div class="flow')
+    assert "repeat the previous" not in _chords(body)
+
+
+def test_legend_appears_only_on_songs_that_use_the_repeat_sign():
+    doc = _doc([{"chord": "Cm7"}, {"chord": "Dm7", "text": "100%"}])
+    assert 'class="legend"' not in rc.render_song(doc)
+    doc["songs"].append({"title": "Second", "sections": [{"bars": [[{"chord": "%"}]]}]})
+    first, second = _body(rc.render_song(doc)).split('<article class="song">')[1:]
+    assert 'class="legend"' not in first
+    assert 'class="legend"' in second
