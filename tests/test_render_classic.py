@@ -321,3 +321,27 @@ def test_large_diagrams_use_shorter_rows_instead_of_being_squeezed():
 
     assert rows() == rows(diagramsize=75) == rows(margins=150) == [7]
     assert rows(diagramsize=125) == [4, 3]
+
+
+@pytest.mark.parametrize(
+    "bars",
+    [
+        [[{"chord": "Cm7"}, {"chord": "Dm7"}], [{"chord": "%"}]],
+        [[{"chord": "C", "text": "la"}, {"chord": "%", "text": "la"}]],
+    ],
+)
+def test_legend_explains_the_repeat_sign_once_before_the_chart(bars):
+    body = _body(rc.render_song(_doc(*bars)))
+    legend = '<p class="legend">% = repeat the previous chord</p>'
+    assert body.count(legend) == 1
+    assert body.index(legend) < body.index('<div class="flow')
+    assert "repeat the previous" not in _chords(body)
+
+
+def test_legend_appears_only_on_songs_that_use_the_repeat_sign():
+    doc = _doc([{"chord": "Cm7"}, {"chord": "Dm7", "text": "100%"}])
+    assert 'class="legend"' not in rc.render_song(doc)
+    doc["songs"].append({"title": "Second", "sections": [{"bars": [[{"chord": "%"}]]}]})
+    first, second = _body(rc.render_song(doc)).split('<article class="song">')[1:]
+    assert 'class="legend"' not in first
+    assert 'class="legend"' in second

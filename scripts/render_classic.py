@@ -3,7 +3,8 @@
 
 One house style: a hairline rule, a heavy slab title, balanced rows of guitar
 diagrams, then chords and lyrics set as continuous full-width text. Every bar sits
-between ``/`` dividers, ``%`` repeats a bar, and every chord carries ``data-bar``.
+between ``/`` dividers. ``%`` repeats the previous chord, not the whole bar, and songs
+that use it say so in a small legend. Every chord carries ``data-bar``.
 Four bounded percentages (see ``LAYOUT_LIMITS``) adjust its size and spacing.
 
 Pure functions: document dict -> HTML string. No file or network I/O.
@@ -66,6 +67,8 @@ h1 { margin: 1.05em 0 0; text-align: center; text-wrap: balance; overflow-wrap: 
 .shape .fret { font-size: 9.5px; }
 .missing, .empty { margin: 0 0 1.35em; text-align: center; font-style: italic; font-size: .82em; }
 .music { margin: calc(1.5em / var(--font)) 0 0; font-size: calc(1em * var(--font)); }
+.legend { margin: 0 0 .7em; font-size: .74em; font-style: italic; line-height: 1.3;
+  break-after: avoid; }
 .label { margin: calc(1.1em * var(--spacing)) 0 calc(.4em * var(--spacing)); font-size: .86em; font-weight: 400; font-style: italic;
   line-height: 1.3; break-after: avoid; overflow-wrap: anywhere; }
 .flow { --slash: 1.15em; margin: 0; padding-left: var(--slash); text-align: left;
@@ -396,6 +399,8 @@ def _song_html(song, fallback_title, per_row):
     shapes, by_name, undrawn = _shapes(sections)
 
     music, number = [], 1
+    if any(entry.get("chord") == chordmark_render.PERCENT for entry in _iter_entries(sections)):
+        music.append('<p class="legend">% = repeat the previous chord</p>')
     # No bar limit: unlabeled section edges are source page breaks, so text runs on.
     for label, bars in chordmark_render._group_section_bars(sections, sys.maxsize):
         if label:
