@@ -1,0 +1,198 @@
+/* Chord Chart page. Type is limited to fonts already on the reader's computer. */
+:root {
+  --ink: #16150f;
+  --soft: #6d6a60;
+  --line: #b9b5a8;
+  --mark: #b3321f;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "URW Palladio L", "Book Antiqua", Georgia, serif;
+  --sans: "Avenir Next", Avenir, "Segoe UI Variable Text", "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
+  color-scheme: light;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #e9e6dd;
+  color: var(--ink);
+  font-family: var(--serif);
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+}
+.cmTheme-print {
+  min-height: 100vh;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: clamp(20px, 4.5vw, 52px) clamp(16px, 5vw, 60px) clamp(32px, 6vw, 72px);
+  background: #fff;
+  /* Only a word too long for its whole line is ever broken. */
+  overflow-wrap: anywhere;
+}
+.cc-song { container: chart / inline-size; }
+.cc-song + .cc-song { margin-top: 64px; }
+h1, h2, h3, p { margin: 0; }
+
+/* Title */
+.cc-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 28px;
+  padding-bottom: 14px;
+  border-bottom: 3px solid var(--ink);
+}
+.cc-header > div { min-width: 0; }
+.cc-header + .cc-song { margin-top: 28px; }
+h1 {
+  font-size: clamp(28px, 5.4vw, 46px);
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -.018em;
+  text-wrap: balance;
+}
+.cc-composers { margin-top: 7px; color: var(--soft); font-size: 17px; line-height: 1.3; font-style: italic; }
+.cc-key { flex: none; font-family: var(--sans); line-height: 1; white-space: nowrap; }
+.cc-key span { margin-right: 4px; color: var(--soft); font-size: 13px; }
+.cc-key b { font-size: 24px; font-weight: 700; }
+
+/* Chord shapes */
+.cmChordDictionary { padding: 14px 0 16px; border-bottom: 1px solid var(--line); }
+.cmChordDictionary h2 { margin-bottom: 10px; color: var(--soft); font: 500 13px/1.2 var(--sans); }
+.cc-shapes { --cell: 58px; display: flex; flex-wrap: wrap; gap: 12px 6px; margin-left: -9px; }
+.cc-shape { width: calc(var(--shapes) * var(--cell)); min-width: fit-content; max-width: 100%; break-inside: avoid; }
+.cc-shape h3 {
+  padding: 0 6px 0 9px;
+  font: 700 13px/1.25 var(--sans);
+}
+.cc-shape--several h3 { display: flex; align-items: center; gap: 6px; }
+.cc-shape--several h3::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.cc-shape-set { display: flex; flex-wrap: wrap; }
+.cmChordDiagram { display: block; width: 46px; height: auto; overflow: visible; }
+.cc-shape .cmChordDiagram { width: 52px; margin-right: 6px; }
+.cc-grid { fill: none; stroke: #8d897d; stroke-width: .7; }
+.cc-nut { fill: none; stroke: var(--ink); stroke-width: 2; }
+.cc-barre { fill: none; stroke: var(--ink); stroke-width: 2.6; stroke-linecap: round; }
+.cc-dot { fill: var(--ink); }
+.cc-open, .cc-mute { fill: none; stroke: var(--ink); stroke-width: .9; }
+.cc-position { fill: var(--ink); font: 600 7.5px var(--sans); }
+
+/* Music. The --names are set per song by chord_chart.js. */
+.cmSong {
+  --basis: 100%;
+  --bar-min: 0px;
+  --slot-basis: auto;
+  --slot-min: 0px;
+  --wrap: wrap;
+  padding-top: 20px;
+  font-size: var(--size);
+  line-height: 1.3;
+}
+.cc-section {
+  display: flex;
+  align-items: center;
+  gap: .7em;
+  margin: 1.5em 0 .6em;
+  color: var(--mark);
+  font: 700 1em/1.2 var(--sans);
+  break-after: avoid;
+}
+.cc-section::after { content: ""; flex: 1; height: 1px; background: currentColor; opacity: .3; }
+.cmSong > .cc-section:first-child { margin-top: 0; }
+.cmSectionMultiplier { font-weight: 500; }
+.cc-note { margin: .8em 0 .5em; font: 600 .9em/1.3 var(--sans); break-after: avoid; }
+.cc-system { margin-bottom: 1.05em; break-inside: avoid; }
+.cc-system--sung { margin-bottom: 1.2em; }
+.cmChordLine { display: flex; flex-wrap: wrap; row-gap: .7em; }
+.cc-break { display: none; flex: 0 0 100%; height: 0; }
+.cc-spare { flex: 0 1 0px; height: 0; }
+.cc-bar {
+  position: relative;
+  display: flex;
+  flex: 1 1 var(--basis);
+  flex-wrap: var(--wrap);
+  row-gap: .5em;
+  align-items: flex-start;
+  min-width: var(--bar-min);
+  max-width: 100%;
+  padding-left: .55em;
+}
+/* Holds something wider than a whole line: let the other chords drop below it. */
+.cc-bar--long { flex-wrap: wrap; }
+.cc-slot {
+  display: flex;
+  flex: var(--beats) 1 var(--slot-basis);
+  flex-direction: column;
+  min-width: var(--slot-min);
+  max-width: 100%;
+}
+.cc-slot--lowered { padding-top: var(--shape-height); }
+.cc-slot > .cmChordDiagram { margin: 0 6px 3px -5px; }
+.cc-chord {
+  padding-right: .45em;
+  font: 700 1.12em/1.4 var(--sans);
+  letter-spacing: -.005em;
+}
+.cc-repeat { color: var(--soft); font-weight: 500; }
+.cmChordDuration { margin-left: .06em; color: var(--mark); letter-spacing: .06em; }
+.cmSubBeatGroupOpener, .cmSubBeatGroupCloser { color: var(--soft); font-weight: 400; }
+.cc-bar > .cmTimeSignature { align-self: flex-start; padding-right: .4em; font: 600 .9em/1.7 var(--sans); }
+.cc-lyric { display: flex; min-height: 1.35em; color: #35332b; line-height: 1.35; }
+.cc-lyric > span { min-width: 0; padding-right: .3em; }
+.cc-lyric--continues > span { padding-right: 0; }
+/* A chord name wider than its syllable pulls a word apart. Mark that gap so
+   the word still reads as one; with no gap there is no room for the mark. */
+.cc-lyric--continues::after {
+  content: "";
+  flex: 1 1 0;
+  align-self: center;
+  max-width: .5em;
+  height: 1px;
+  margin: .1em 0 0 .08em;
+  background: #77736a;
+}
+.cc-lyric--across::after { min-width: .32em; margin-right: .1em; }
+.cmLyricLine { display: block; color: #35332b; line-height: 1.35; }
+.cc-pickup { font-style: italic; }
+
+/* Bar lines stand beside the chords and leave the words clear. */
+.cmBarSeparator, .cc-bar::before {
+  position: absolute;
+  top: .1em;
+  bottom: .1em;
+  width: 1px;
+  overflow: hidden;
+  background: #5f5b4e;
+  color: transparent;
+}
+/* Each printed row opens with a bar line; chord_chart.js knows where rows start. */
+.cc-bar::before { content: ""; }
+/* An overlong bar takes a line to itself, so it and the next bar open rows too. */
+.cc-bar.cc-bar--long::before, .cc-bar--long + .cc-bar::before { display: block !important; }
+.cc-system--sung .cmBarSeparator, .cc-system--sung .cc-bar::before { bottom: 1.4em; }
+.cmBarSeparator { right: 0; }
+.cmBarSeparator:first-child, .cc-bar::before { right: auto; left: 0; }
+
+@media (max-width: 520px) {
+  .cc-header { align-items: flex-start; flex-direction: column; }
+}
+
+@page {
+  size: A4;
+  margin: 13mm 13mm 15mm;
+  @bottom-left { color: #6d6a60; font: 8pt Georgia, serif; }
+  @bottom-right { content: counter(page) " / " counter(pages); color: #6d6a60; font: 8pt Georgia, serif; }
+}
+@media print {
+  body, .cmTheme-print { background: none; }
+  .cmTheme-print { min-height: 0; max-width: none; padding: 0; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .cc-header, .cmChordDictionary { break-inside: avoid; }
+  .cc-header { break-after: avoid; padding-bottom: 9px; border-bottom-width: 2px; }
+  h1 { font-size: 27pt; }
+  .cc-composers { margin-top: 4px; font-size: 11.5pt; }
+  .cc-song + .cc-song { margin-top: 0; break-before: page; }
+  .cmChordDictionary { padding: 9px 0 10px; }
+  .cmChordDictionary h2 { margin-bottom: 6px; font-size: 8.5pt; }
+  .cc-shapes { --cell: 53px; gap: 7px 5px; }
+  .cc-shape h3 { font-size: 9pt; }
+  .cc-shape .cmChordDiagram { width: 47px; }
+  .cmSong { padding-top: 14px; }
+}

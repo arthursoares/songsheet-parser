@@ -9,7 +9,12 @@
  * Usage:
  *   node scripts/render_chordmark.js <input.chordmark> <output.html>
  *       [--chordmark-repo PATH] [--diagrams dictionary|inline|both] [--expected-bars N,N,...]
- *       [--chart-data PATH]
+ *       [--chart-data PATH] [--metadata PATH]
+ *
+ * --metadata is a JSON array with one {title, composers, key} object per song.
+ * Values are plain text. A `systems` count (chord lines in that song) lets a
+ * file with several songs give each one its own title.
+ * Page layout lives in chord_chart.js and chord_chart.css.
  *
  * Looks for an installed sibling fork, then .local/chordmark-runtime.
  */
@@ -17,6 +22,7 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const os = require("os");
+const { captureLyrics, renderPage } = require("./chord_chart.js");
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(name);
@@ -75,8 +81,11 @@ global.navigator = dom.window.navigator;
 const cm = require(bundle);
 const src = sourceForFork(fs.readFileSync(inPath, "utf8"));
 const parsed = cm.parseSong(src);
-const chordLines = parsed.allLines.filter((line) => line.type === "chord");
 const expectedBars = arg("--expected-bars");
+if (expectedBars) {
+  removeAddedLines(parsed, expectedBars);
+}
+const chordLines = parsed.allLines.filter((line) => line.type === "chord");
 if (expectedBars) {
   const parsedBars = chordLines.map((line) => line.model.allBars.length).join(",");
   if (parsedBars !== expectedBars) {
@@ -94,28 +103,20 @@ if (chartDataPath) {
   } catch (error) {
     failChartData(`Cannot read chart data: ${error.message}`);
   }
-  const labels = applyChartData(parsed, chordLines, chartData);
+  const labels = applyChartData(chordLines, chartData);
   expectedRenderedLabels = labels.length;
   chordSymbolRenderer = () => labels[renderedLabels++];
 }
-if (diagramLayout !== "inline" && !chartDataPath) {
-  for (const line of parsed.allLines) {
-    if (line.type !== "chord") continue;
-    for (const bar of line.model.allBars) {
-      for (const chord of bar.allChords) {
-        const name = chord.string.match(/[A-G][^\s\[]*/)?.[0];
-        if (name && chord.inlineVoicing) {
-          parsed.chordDefinitions[name] ??= { frets: chord.inlineVoicing, source: "inline" };
-        }
-      }
-    }
-  }
-}
-const inner = cm.renderSong(parsed, {
+const metadata = readMetadata(arg("--metadata"));
+captureLyrics(parsed.allLines);
+const html = cm.renderSong(parsed, {
   alignChordsWithLyrics: true,
   chordSymbolRenderer,
-  showChordDiagrams: diagramLayout,
-  diagramSize: "medium",
+  customRenderer: (lines) => renderPage(lines, {
+    metadata,
+    diagrams: diagramLayout,
+    css: fs.readFileSync(path.join(__dirname, "chord_chart.css"), "utf8"),
+  }),
 });
 if (expectedRenderedLabels !== null && renderedLabels !== expectedRenderedLabels) {
   failChartData(`ChordMark rendered ${renderedLabels} chord slots; chart data has ` +
@@ -126,6 +127,52 @@ function failChartData(message) {
   console.error(message);
   fs.rmSync(bundle, { force: true });
   process.exit(3);
+}
+
+function readMetadata(metadataPath) {
+  if (!metadataPath) return [];
+  let value;
+  try {
+    value = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+  } catch (error) {
+    failMetadata(`Cannot read song details: ${error.message}`);
+  }
+  if (!Array.isArray(value) ||
+      value.some((song) => !song || typeof song !== "object" || Array.isArray(song))) {
+    failMetadata("Song details must be an array with one object per song.");
+  }
+  return value;
+}
+
+function failMetadata(message) {
+  console.error(message);
+  fs.rmSync(bundle, { force: true });
+  process.exit(2);
+}
+
+/**
+ * When a section label comes back, ChordMark can fill in chord lines from its
+ * first appearance. The caller says exactly which bars it wrote, so drop those
+ * additions if they are what makes the count differ.
+ */
+function removeAddedLines(song, expected) {
+  const count = (lines) => lines.filter((line) => line.type === "chord")
+    .map((line) => line.model.allBars.length).join(",");
+  if (count(song.allLines) === expected) return;
+  const written = song.allLines.filter((line) =>
+    !line.isFromAutoRepeatChords && !line.isFromSectionMultiply && !(line.isFromSectionCopy && line.type !== "sectionLabel"));
+  if (count(written) !== expected) return;
+  song.allLines = written;
+  written.forEach((line, index) => {
+    if (line.type !== "chord") return;
+    const next = written[index + 1];
+    const anchors = next?.type === "lyric" ? next.model.chordPositions.length : 0;
+    let slot = 0;
+    line.model.hasPositionedChords = anchors > 0;
+    line.model.allBars.forEach((bar) => bar.allChords.forEach((chord) => {
+      chord.isPositioned = slot++ < anchors;
+    }));
+  });
 }
 
 function escapeHtml(value) {
@@ -151,7 +198,7 @@ function validateSlot(slot, location) {
   }
 }
 
-function applyChartData(parsedSong, lines, chartData) {
+function applyChartData(lines, chartData) {
   if (!Array.isArray(chartData)) {
     failChartData("Chart data must be an array of chord-line rows.");
   }
@@ -159,9 +206,6 @@ function applyChartData(parsedSong, lines, chartData) {
     failChartData(`Chart data has ${chartData.length} rows; ChordMark parsed ${lines.length}.`);
   }
 
-  // Parser directives produce a normal object. Copy through a null-prototype
-  // dictionary so user-provided chord names cannot mutate its prototype.
-  const definitions = Object.assign(Object.create(null), parsedSong.chordDefinitions || {});
   const labels = [];
   chartData.forEach((row, rowIndex) => {
     if (!Array.isArray(row)) {
@@ -196,13 +240,9 @@ function applyChartData(parsedSong, lines, chartData) {
         }
         // The fork's lyric spacer expects at least one character per slot.
         labels.push(slot.name ? escapeHtml(slot.name) : "\u00a0");
-        if (slot.name && slot.voicing && !Object.hasOwn(definitions, slot.name)) {
-          definitions[slot.name] = { frets: slot.voicing, source: "chart-data" };
-        }
       });
     });
   });
-  parsedSong.chordDefinitions = definitions;
   return labels;
 }
 
@@ -233,28 +273,8 @@ function sourceForFork(source) {
   }).join("\n");
 }
 
-// Compile the fork's own theme SCSS so the preview uses the REAL ChordMark styles
-// (the renderer emits cmTheme-scoped classes; without the theme CSS it looks broken).
-// Theme is namespaced under .cmTheme-<name>, so the song must be wrapped in it.
-const THEME = "print";
-let themeCss = "";
-const sass = path.join(fork, "node_modules", ".bin", "sass");
-const themeScss = path.join(fork, "packages", "chord-mark-themes", "scss", "themes", `${THEME}.scss`);
-if (fs.existsSync(sass) && fs.existsSync(themeScss)) {
-  try {
-    themeCss = execFileSync(sass, ["--no-source-map", "--quiet", themeScss], { encoding: "utf8" });
-  } catch (e) {
-    themeCss = "";
-  }
-}
-
-const html = `<!doctype html><html><head><meta charset="utf-8">
-<style>
-  body{background:#fff;margin:0;padding:24px}
-  ${themeCss}
-</style></head><body><div class="cmTheme-${THEME}">${inner}</div></body></html>`;
 fs.writeFileSync(outPath, html);
 fs.rmSync(bundle, { force: true });
 
-const diagrams = (inner.match(/<svg/g) || []).length;
+const diagrams = (html.match(/<svg/g) || []).length;
 console.log(`rendered ${path.basename(inPath)} -> ${outPath}  (${diagrams} chord diagrams)`);

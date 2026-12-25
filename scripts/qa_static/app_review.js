@@ -88,9 +88,27 @@
       const remaining = fields.filter((row) => row.status !== "verified").length;
       warning.hidden = !state.doc || state.doc.document?.status !== "done" || ready;
       warning.textContent = summary
-        ? `Done with ${remaining} unverified fields${stale ? ` (${stale} stale)` : ""} and ${flags} flagged chords — Open Verification`
-        : "Done — verification status needs checking. Open Verification";
+        ? `Marked done with ${remaining} unverified fields${stale ? ` (${stale} stale)` : ""} and ${flags} flagged chords`
+        : "Marked done, but its checks need another look";
+      warning.title = "Open Finish song";
     }
+    paintFinish(summary, fields, flags, ready);
+  }
+
+  // Say what is left in one line, and why the final button is missing.
+  function paintFinish(summary, fields, flags, ready) {
+    const overview = $("finishSummary"), blockers = $("finishBlockers");
+    if (!overview && !blockers) return;
+    const remaining = fields.filter((row) => row.status !== "verified").length;
+    const left = [
+      flags ? `${flags} flagged ${flags === 1 ? "chord" : "chords"}` : "",
+      remaining ? `${remaining} ${remaining === 1 ? "check" : "checks"}` : "",
+    ].filter(Boolean).join(" and ");
+    const text = !state.doc ? "" : !summary ? "Reading the current checks…"
+      : ready ? "Everything is settled and checked." : `${left} left.`;
+    if (overview) overview.textContent = text;
+    if (blockers) blockers.textContent = !state.doc || ready ? ""
+      : !summary ? text : `The button appears here once nothing is left: ${left} to go.`;
   }
 
   function documentChanged() {

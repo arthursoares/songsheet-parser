@@ -293,6 +293,8 @@ let chordEditorHasDraft = () => false;
 // Bars keyboard shortcuts call this rather than navigating away from a draft.
 // openEditor replaces it for the currently visible editor instance.
 let submitActiveChord = () => false;
+// Fill the open editor's name field without applying or reviewing anything.
+let fillActiveChordName = () => false;
 let syncChordEditorUneditedText = () => {};
 // The scan request may finish after the editor opens. app_scan.js invokes this
 // hook when its guarded lookup receives the current song's locations.
@@ -303,7 +305,7 @@ function confirmChordDraftDiscard(resume) {
   if (!chordEditorHasDraft()) return true;
   if (typeof guardUnsavedChanges === "function") return guardUnsavedChanges({
     message: "Apply the current chord edits before continuing?",
-    apply: () => submitActiveChord({ allowHidden: true }),
+    apply: () => submitActiveChord({ allowHidden: true, review: false }),
     discard: () => {
       if (state.sel) openEditor(state.sel.si, state.sel.bi, state.sel.ei);
     },
@@ -323,6 +325,14 @@ function hasDiagramCrop(entry) {
   return Boolean(entry.voicing_printed || entry.observation_id || location?.box);
 }
 
+// Re-read an open editor after a batch edit changed entries underneath it.
+// Otherwise its old values look like a draft and Save would write them back.
+function refreshOpenChordEditor() {
+  if (state.sel && $("editor")?.classList.contains("open")) {
+    openEditor(state.sel.si, state.sel.bi, state.sel.ei);
+  }
+}
+
 function closeChordEditor() {
   const editor = $("editor");
   editor.classList.remove("open");
@@ -333,7 +343,8 @@ function closeChordEditor() {
   state.sel = null;
 }
 
-function renderChordSuggestions(container, voicing, apply) {
+// Suggestions only fill the name; `fill` must not change the document.
+function renderChordSuggestions(container, voicing, fill) {
   const suggestions = window.ChordNaming.suggestNames(voicing);
   container.innerHTML = suggestions.length ? suggestions.map(({ name }, index) =>
     `<button type="button" class="s" data-suggestion="${index}"><b>${esc(name)}</b>${index < 4 ? `<kbd>${index + 1}</kbd>` : ""}</button>`
@@ -341,12 +352,12 @@ function renderChordSuggestions(container, voicing, apply) {
   container.querySelectorAll("[data-suggestion]").forEach((button, index) => {
     button.addEventListener("click", (ev) => {
       if (!ev || ev.detail > 0) button.blur?.();
-      apply(suggestions[index].name);
+      fill(suggestions[index].name);
     });
   });
 }
 
-function openEditor(si, bi, ei, focus = false) {
+function openEditor(si, bi, ei, focus = false, focusName = true) {
   state.sel = { si, bi, ei };
   const currentEntry = () => (state.doc && song()?.sections?.[si]?.bars?.[bi]?.[ei]) || null;
   const e = currentEntry();
@@ -393,7 +404,7 @@ function openEditor(si, bi, ei, focus = false) {
     ${e.voicing_printed && e.voicing_printed !== (e.voicing || "")
       ? `<div class="printhint">print reads <b>${esc(e.voicing_printed)}</b>
            <button id="edUsePrint" class="tab btn-sm" type="button" title="set the fretboard to what the page prints">use</button>
-           ${inline ? "" : '<button id="edUsePrintNext" class="tab btn-sm" type="button" title="accept the printed voicing and jump to the next chord">use + next</button>'}</div>`
+           ${inline ? "" : '<button id="edUsePrintNext" class="tab btn-sm" type="button" title="apply the printed voicing, mark the chord reviewed and open the next one">use, review + next</button>'}</div>`
       : ""}
     <label>Suggestions</label>
     <div class="suggest" id="edSuggest"></div>
@@ -403,14 +414,15 @@ function openEditor(si, bi, ei, focus = false) {
       <button type="button" id="edDeferReview" class="tab" aria-keyshortcuts="S" title="Defer this chord (S)">Defer</button>
     </div>`}
     <div class="ed-actions">
-      <button type="button" class="apply" id="edApply">${inline ? "Save & review" : e.chord === "%" ? "Apply" : "Apply & review"}</button>
-      ${!inline && e.chord !== "%" ? '<button type="button" id="edApplyOnly">Apply only</button>' : ""}
+      <button type="button" class="apply" id="edApply">${e.chord === "%" ? "Apply" : "Apply & review"}</button>
+      ${e.chord !== "%" ? '<button type="button" id="edApplyOnly">Apply only</button>' : ""}
       <button type="button" id="edCancel">Cancel</button>
     </div>`;
   let curVoicing = e.voicing ? parseVoicing(e.voicing) : ["x", "x", "x", "x", "x", "x"];
   const fb = window.Fretboard($("edFb"), (v) => {
     curVoicing = v;
     $("edErr").textContent = "";
+    noteDraftEdit();
     refreshNaming();
   });
   fb.set(curVoicing);
@@ -486,7 +498,7 @@ function openEditor(si, bi, ei, focus = false) {
   if (usePrintNext) {
     usePrintNext.addEventListener("click", (ev) => {
       if (!ev || ev.detail > 0) usePrintNext.blur?.();
-      submitActiveChord({ usePrinted: true, advance: true });
+      submitActiveChord({ usePrinted: true, advance: true, review: true });
     });
   }
   const editorStillCurrent = () => {
@@ -517,7 +529,12 @@ function openEditor(si, bi, ei, focus = false) {
     fb.set(curVoicing);
     refreshNaming();
   });
-  $("edName").addEventListener("input", () => { $("edErr").textContent = ""; refreshNaming(); });
+  $("edName").addEventListener("input", () => {
+    $("edErr").textContent = "";
+    noteDraftEdit();
+    refreshNaming();
+  });
+  $("edText").addEventListener("input", noteDraftEdit);
   // Enter in the name field applies; Esc cancels (handled here so it works
   // even though the global Esc handler also closes the editor).
   $("edName").addEventListener("keydown", (ev) => {
@@ -547,7 +564,7 @@ function openEditor(si, bi, ei, focus = false) {
       const entry = currentEntry();
       if (!entry || entry.chord === "%") return;
       if (chordEditorHasDraft() && status === "reviewed") {
-        submitActiveChord();
+        submitActiveChord({ review: true });
         return;
       }
       if (chordEditorHasDraft()) {
@@ -564,17 +581,30 @@ function openEditor(si, bi, ei, focus = false) {
     });
   }
 
-  function refreshNaming() {
+  // "Saved" no longer describes what is on screen once a draft exists.
+  function noteDraftEdit() {
+    if (typeof clearSavedNotice === "function") clearSavedNotice();
+  }
+
+  fillActiveChordName = (name) => {
+    if (!editorStillCurrent()) return false;
+    $("edName").value = name;
+    $("edErr").textContent = "";
+    noteDraftEdit();
+    refreshNaming({ suggestions: false }); // Keep focus on the chosen suggestion.
+    return true;
+  };
+
+  function refreshNaming({ suggestions = true } = {}) {
     const name = $("edName").value.trim();
     const badge = $("edBadge");
     const match = window.ChordNaming.nameMatchesVoicing(name, curVoicing);
     if (match === true) { badge.className = "badge ok"; badge.textContent = "● matches voicing"; }
     else if (match === false) { badge.className = "badge bad"; badge.textContent = "● name ≠ voicing"; }
     else { badge.className = ""; badge.textContent = ""; }
-    renderChordSuggestions($("edSuggest"), curVoicing, (suggestion) => {
-      $("edName").value = suggestion;
-      $("edApply").click();
-    });
+    if (suggestions) {
+      renderChordSuggestions($("edSuggest"), curVoicing, (name) => fillActiveChordName(name));
+    }
     const ci = window.ChordNaming.perStringChordIntervals(curVoicing, name);
     $("edIvals").textContent = ci.length ? "chord intervals: " + ci.join(" ") : "";
     updateEditorReviewStatus();
@@ -582,7 +612,9 @@ function openEditor(si, bi, ei, focus = false) {
   refreshNaming();
   syncActiveChordProposal();
 
-  submitActiveChord = ({ usePrinted = false, advance = false, review = true, allowHidden = false } = {}) => {
+  // Applying never certifies a chord unless the caller asks: pass review: true
+  // from controls labelled as review. Advancing is the review pass itself (Space / A).
+  submitActiveChord = ({ usePrinted = false, advance = false, review = advance, allowHidden = false } = {}) => {
     const selected = state.sel;
     const inEditorView = state.activeView === (inline ? "chordReview" : "bars");
     if (!ed.classList.contains("open") || (!inEditorView && (inline || !allowHidden)) ||
@@ -636,7 +668,9 @@ function openEditor(si, bi, ei, focus = false) {
       closeChordEditor();
       renderBars();
       syncChordChip(remaining[chordReview.index], true);
-      $("chordReviewMessage").textContent = "Chord edits applied and reviewed.";
+      $("chordReviewMessage").textContent = name === "%" || !review
+        ? "Chord edits applied, not reviewed. Save to write them to disk."
+        : "Chord edits applied and reviewed. Save to write them to disk.";
       return true;
     }
     renderBars();
@@ -653,7 +687,7 @@ function openEditor(si, bi, ei, focus = false) {
   const applyBtn = $("edApply");
   applyBtn.addEventListener("click", (ev) => {
     if (!ev || ev.detail > 0) applyBtn.blur?.();
-    submitActiveChord();
+    submitActiveChord({ review: true });
   });
   $("edApplyOnly")?.addEventListener("click", () => submitActiveChord({ review: false }));
   const cancel = () => {
@@ -665,5 +699,5 @@ function openEditor(si, bi, ei, focus = false) {
   $("edCancel").addEventListener("click", cancel);
   $("edClose").addEventListener("click", cancel);
   syncChordChip(state.sel, focus);
-  if (inline) $("edName").focus();
+  if (inline && focusName) $("edName").focus();
 }

@@ -163,3 +163,26 @@ test("bar and section deletion are immediate and their toast Undo restores the d
   action.run();
   assert.deepEqual(context.state.doc, doc);
 });
+
+test("the saved notice clears on the next edit, and toasts dismiss themselves", () => {
+  const timers = [];
+  const node = () => ({ setAttribute() {}, addEventListener() {}, appendChild() {} });
+  const elements = { toastStatus: { ...node(), hidden: true }, saveStatus: { textContent: "✓ saved" } };
+  const context = vm.createContext({
+    $: (id) => elements[id], document: { createElement: node }, state: {},
+    setTimeout: (fn, delay) => { timers.push({ fn, delay }); return timers.length; }, clearTimeout() {},
+  });
+  vm.runInContext(fs.readFileSync("scripts/qa_static/app_interactions.js", "utf8"), context);
+  context.showToast("Song saved", null, { kind: "saved" });
+  assert.equal(elements.toastStatus.hidden, false);
+  context.clearSavedNotice();
+  assert.equal(elements.toastStatus.hidden, true);
+  assert.equal(elements.saveStatus.textContent, "");
+  elements.saveStatus.textContent = "Unsaved changes";
+  context.showToast("Deleted bar 1", { label: "Undo", run() {} });
+  context.clearSavedNotice(); // Only the saved notice is stale.
+  assert.equal(elements.toastStatus.hidden, false);
+  assert.equal(elements.saveStatus.textContent, "Unsaved changes");
+  timers.at(-1).fn();
+  assert.equal(elements.toastStatus.hidden, true);
+});

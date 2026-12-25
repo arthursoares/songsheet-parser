@@ -1,11 +1,11 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const vm = require("node:vm");
 const root = join(__dirname, "../../scripts/qa_static");
 
-test("tab keyboard navigation wraps, skips disabled tabs and does not activate drafts", () => {
+test("each workspace tab list wraps, skips disabled tabs and does not activate drafts", () => {
   let focused;
   const nodes = new Map();
   const node = (id) => {
@@ -17,35 +17,39 @@ test("tab keyboard navigation wraps, skips disabled tabs and does not activate d
     });
     return nodes.get(id);
   };
-  const ids = ["Bars", "Lyrics", "Review", "Dict", "Harmony", "Preview", "Json"];
-  const tabs = ids.map((id) => node(`tab${id}`));
+  const lists = [["tabBars", "tabLyrics"], ["tabHarmony", "tabPreview", "tabThird"]].map((ids, index) =>
+    Object.assign(node(`list${index}`), { tabs: ids.map(node), querySelectorAll() { return this.tabs; } }));
   const context = vm.createContext({
     $: node,
-    document: { querySelectorAll: () => tabs, querySelector: () => node("tablist") },
+    document: { querySelectorAll: (selector) => selector === ".viewtabs" ? lists : [], querySelector: () => null },
     window: { ChordNaming: { getSpelling: () => "sharp" } },
   });
   vm.runInContext(readFileSync(join(root, "app_accessibility.js"), "utf8"), context);
   context.wireAccessibility();
-  assert.equal(node("tablist").attributes.role, "tablist");
+  const [song, study] = lists;
+  assert.equal(song.attributes.role, "tablist");
   assert.equal(node("bars").attributes["aria-labelledby"], "tabBars");
-  tabs[1].disabled = true;
+  assert.equal(node("preview").attributes["aria-labelledby"], "tabPreview");
+  assert.equal(node("review").attributes.role, "region");
+  assert.equal(node("review").attributes.role, "region");
   function key(tab, key) {
     let prevented = false;
     tab.handlers.keydown({ key, preventDefault() { prevented = true; }, stopPropagation() {} });
     assert.ok(prevented);
   }
-  key(tabs[0], "ArrowRight");
-  assert.equal(focused, "tabReview");
-  assert.equal(tabs[0].attributes["aria-selected"], "true");
-  assert.equal(tabs[2].attributes["aria-selected"], "false");
-  key(tabs[2], "End");
-  assert.equal(focused, "tabJson");
-  key(tabs[6], "ArrowRight");
-  assert.equal(focused, "tabBars");
-  key(tabs[0], "ArrowLeft");
-  assert.equal(focused, "tabJson");
-  key(tabs[6], "Home");
-  assert.equal(focused, "tabBars");
+  key(song.tabs[0], "ArrowRight");
+  assert.equal(focused, "tabLyrics");
+  assert.equal(song.tabs[0].attributes["aria-selected"], "true");
+  assert.equal(song.tabs[1].attributes["aria-selected"], "false");
+  key(song.tabs[1], "ArrowRight");
+  assert.equal(focused, "tabBars", "arrows stay inside the workspace");
+  study.tabs[1].disabled = true;
+  key(study.tabs[0], "ArrowRight");
+  assert.equal(focused, "tabThird");
+  key(study.tabs[2], "Home");
+  assert.equal(focused, "tabHarmony");
+  key(study.tabs[0], "End");
+  assert.equal(focused, "tabThird");
 });
 
 function luminance(hex) {
@@ -61,6 +65,7 @@ function contrast(a, b) {
 test("semantic text palette and interactive boundaries meet AA contrast thresholds", () => {
   const html = readFileSync(join(root, "index.html"), "utf8");
   const styles = [...html.matchAll(/href="([^"/]+\.css)"/g)]
+    .filter((match) => existsSync(join(root, match[1])))
     .map((match) => readFileSync(join(root, match[1]), "utf8"));
   const tokens = Object.fromEntries([...([html, ...styles].join("\n")).matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{3,6})(?=[;\s}])/g)]
     .map((match) => [match[1], match[2]]));

@@ -116,7 +116,7 @@ function selectSong(file) {
   if (file === state.file && (state.doc || loadingSong)) return;
   if (!confirmDiscard(() => selectSong(file))) return;
   $("songSel").value = file;
-  loadSong();
+  loadSong({ view: state.activeView === "queue" ? "queue" : "bars" });
 }
 
 function updateProgress() {
@@ -127,23 +127,46 @@ function updateProgress() {
   $("albumProgress").title = `${done} of ${a.songs.length} songs done`;
 }
 
+// Everything that would be lost by replacing state.doc with the file on disk.
+function currentSongHasEdits() {
+  return Boolean(state.dirty ||
+    (typeof chordEditorHasDraft === "function" && chordEditorHasDraft()) ||
+    (typeof hasLyricDrafts === "function" && hasLyricDrafts()) ||
+    (typeof hasUnappliedJsonEdits === "function" && hasUnappliedJsonEdits()) ||
+    (typeof hasDictDraft === "function" && hasDictDraft()) ||
+    hasUncommittedField());
+}
+
+// The song note and section labels commit on blur; mid-typing they differ from
+// the document without marking it dirty.
+function hasUncommittedField() {
+  const el = typeof document !== "undefined" ? document.activeElement : null;
+  if (!el || !state.doc) return false;
+  if (el.id === "songNote") return el.value !== (song().note || "");
+  return hasClass(el, "seclabel") && el.value !== el.defaultValue;
+}
+
 // If there are unsaved edits, confirm before switching away. Returns true to proceed.
 function confirmDiscard(resume) {
+  // A queue decision may be rewriting this song and reloads it when it ends.
+  if (typeof window !== "undefined" && window.ReviewQueue?.busy?.()) {
+    if (typeof showToast === "function") showToast("Wait for the pending review decision to finish saving.");
+    return false;
+  }
   if (typeof guardUnsavedChanges === "function") {
     if (unsavedDialogPending) return false;
     const chordDraft = typeof chordEditorHasDraft === "function" && chordEditorHasDraft();
     const lyricDraft = typeof hasLyricDrafts === "function" && hasLyricDrafts();
     const jsonDraft = typeof hasUnappliedJsonEdits === "function" && hasUnappliedJsonEdits();
-    if (!state.dirty && !chordDraft && !lyricDraft && !jsonDraft) return true;
+    const dictDraft = typeof hasDictDraft === "function" && hasDictDraft();
+    if (!state.dirty && !chordDraft && !lyricDraft && !jsonDraft && !dictDraft) return true;
     return guardUnsavedChanges({
       message: "Save your song and unapplied edits before continuing?",
       applyLabel: "Save & Continue",
       apply: async () => {
         const result = await save();
         if (!result?.ok) return result || false;
-        if (state.dirty || (typeof chordEditorHasDraft === "function" && chordEditorHasDraft()) ||
-            (typeof hasLyricDrafts === "function" && hasLyricDrafts()) ||
-            (typeof hasUnappliedJsonEdits === "function" && hasUnappliedJsonEdits())) {
+        if (currentSongHasEdits()) {
           return { ok: false, error: "New edits remain unsaved. Save again before continuing." };
         }
         return true;
@@ -151,6 +174,7 @@ function confirmDiscard(resume) {
       discard: () => {
         if (typeof closeChordEditor === "function") closeChordEditor();
         if (typeof discardLyricDrafts === "function") discardLyricDrafts();
+        if (typeof resetDictDrafts === "function") resetDictDrafts();
         if (typeof resetJsonEditorState === "function") resetJsonEditorState();
         state.dirty = false;
       },
@@ -182,6 +206,7 @@ function stepSong(dir) {
 
 // Friendly empty state when an album has no songs (or none is selected).
 function showEmpty() {
+  if (typeof resetDictDrafts === "function") resetDictDrafts();
   state.doc = null;
   state.songRevision = null;
   state.sel = null;
@@ -235,6 +260,7 @@ function clearSongForLoad(message, view = "bars") {
 
 async function loadSong({ view = "bars" } = {}) {
   const generation = ++loadGeneration;
+  if (typeof clearSavedNotice === "function") clearSavedNotice();
   $("saveStatus").textContent = "";
   const album = $("albumSel").value;
   const file = $("songSel").value;
@@ -243,6 +269,7 @@ async function loadSong({ view = "bars" } = {}) {
   state.dictSel.clear();
   state.dictEdit = null;
   state.dictMergeOpen = false;
+  if (typeof resetDictDrafts === "function") resetDictDrafts();
   loadingSong = Boolean(album && file);
   if (!album || !file) { showEmpty(); return; }
   clearSongForLoad("Loading song…", view);
@@ -252,7 +279,6 @@ async function loadSong({ view = "bars" } = {}) {
   } catch (error) {
     if (generation !== loadGeneration) return;
     loadingSong = false;
-    clearSongForLoad("Could not load this song.", view);
     showSongLoadError(error.message || String(error), view);
     if (typeof updateChordReviewEntryPoint === "function") updateChordReviewEntryPoint();
     return;
@@ -260,7 +286,6 @@ async function loadSong({ view = "bars" } = {}) {
   if (generation !== loadGeneration) return;
   loadingSong = false;
   if (!loaded || loaded.error || !loaded.songs || !loaded.songs.length) {
-    clearSongForLoad("Could not load this song.", view);
     showSongLoadError(loaded?.error || "The response did not contain a song.", view);
     if (typeof updateChordReviewEntryPoint === "function") updateChordReviewEntryPoint();
     return;
@@ -285,6 +310,10 @@ async function loadSong({ view = "bars" } = {}) {
   renderSongList();
   if (typeof resetReviewInputs === "function") resetReviewInputs();
   showView(view);
+  if (state.activeView === "chordReview" && typeof renderChordReview === "function") {
+    $("chordReviewMessage").textContent = "";
+    renderChordReview();
+  }
   $("editor").classList.remove("open");
   if (typeof updateChordReviewEntryPoint === "function") updateChordReviewEntryPoint();
 }
@@ -292,6 +321,8 @@ async function loadSong({ view = "bars" } = {}) {
 let savePromise = null;
 
 function showSongLoadError(detail, view) {
+  // The message lives in Bars, which the queue hides. Retry goes back to `view`.
+  clearSongForLoad("Could not load this song.", view === "queue" ? "bars" : view);
   const root = $("bars");
   root.innerHTML = `<div class="load-error" role="alert">Could not load this song: ${esc(detail)} <button type="button" id="retrySong" class="tab">Retry</button></div>`;
   $("retrySong")?.addEventListener("click", () => loadSong({ view }));
@@ -303,13 +334,18 @@ function syncSaveAvailability() {
     button.disabled = Boolean(savePromise) || !state.doc;
     button.classList?.toggle("dirty", !!state.dirty);
   }
+  if (typeof syncHistoryButtons === "function") syncHistoryButtons();
 }
+
+// Statuses the server sends only when it refused the song without writing it.
+// A conflict (409), a server error or a lost reply says nothing that certain.
+const SAVE_REJECTED = [400, 403, 422];
 
 async function saveOnce() {
   const status = $("saveStatus");
   const submittedDoc = state.doc;
   const submittedJson = JSON.stringify(submittedDoc);
-  const submittedEditVersion = state.editVersion || 0;
+  const submittedSteps = typeof undoSteps === "function" ? undoSteps() : null;
   const submittedGeneration = loadGeneration;
   const submittedAlbum = state.album;
   const submittedFile = state.file;
@@ -320,6 +356,9 @@ async function saveOnce() {
       params.set("legacy_scan_order", "changed");
     }
   }
+  // Undo replaces state.doc, so identity alone cannot tell which song this is.
+  const sameSong = () => submittedGeneration === loadGeneration && Boolean(state.doc) &&
+    state.album === submittedAlbum && state.file === submittedFile;
   const query = params.size ? `?${params}` : "";
   const submittedStatus =
     (submittedDoc.document && submittedDoc.document.status) || "pending";
@@ -329,7 +368,8 @@ async function saveOnce() {
     res = await api(`/api/song/${submittedAlbum}/${submittedFile}${query}`,
       { method: "POST", body: submittedJson });
   } catch (error) {
-    if (state.doc === submittedDoc) {
+    if (sameSong()) {
+      state.savedSnapshot = null; // The write may have landed: Undo must not report clean.
       status.textContent = "Unsaved changes · save failed: " + String(error);
       status.style.color = "var(--bad)";
     }
@@ -339,27 +379,27 @@ async function saveOnce() {
     if (res.revision && submittedGeneration === loadGeneration) {
       state.songRevision = res.revision;
     }
-    const sameDocument = state.doc === submittedDoc;
-    if (submittedGeneration === loadGeneration && state.doc &&
-        state.album === submittedAlbum && state.file === submittedFile) {
+    const current = sameSong();
+    if (current) {
       state.savedSnapshot = submittedJson;
+      // Undo may have removed some of these since; what is left is still saved.
+      if (submittedSteps) savedSteps = submittedSteps;
     }
-    const unchanged = sameDocument &&
-      (state.editVersion || 0) === submittedEditVersion &&
-      JSON.stringify(state.doc) === submittedJson;
+    // Compare with what reached the disk: edits or Undo may have landed meanwhile.
+    const unchanged = current && JSON.stringify(state.doc) === submittedJson;
     if (unchanged) {
       status.textContent = "✓ saved";
       state.dirty = false;
-      if (typeof showToast === "function") showToast("Song saved");
-    } else if (sameDocument) {
+      if (typeof showToast === "function") showToast("Song saved", null, { kind: "saved" });
+    } else if (current) {
+      state.dirty = true;
       status.textContent = "Unsaved changes";
     }
-    if (submittedGeneration === loadGeneration && state.doc &&
-        state.album === submittedAlbum && state.file === submittedFile &&
+    if (current &&
         typeof syncSavedScanDocument === "function") {
       syncSavedScanDocument(unchanged ? state.doc : JSON.parse(submittedJson), unchanged);
     }
-    if (sameDocument) status.style.color = unchanged ? "var(--ok)" : "var(--warn)";
+    if (current) status.style.color = unchanged ? "var(--ok)" : "var(--warn)";
     // reflect the saved status in the local album cache → progress count + dropdown label
     const a = albums.find((x) => x.album === submittedAlbum);
     const s = a && a.songs && a.songs.find((x) => x.file === submittedFile);
@@ -374,15 +414,22 @@ async function saveOnce() {
         renderSongList();
         updateProgress();
       }
+      refreshLibraryMetadata(); // Print-difference counts come from the saved file.
     }
     // refresh the preview (it renders the in-memory doc, so this just re-syncs)
-    if (sameDocument && state.activeView === "preview") renderPreview();
+    if (current && state.activeView === "preview") renderPreview();
     if (typeof shapesUI === "object" && shapesUI) {
       shapesUI.loaded = false;
       shapesUI.stale = true;
     }
-  } else if (state.doc === submittedDoc) {
-    status.textContent = "Unsaved changes · save failed: " + res.error;
+  } else if (sameSong()) {
+    if (!SAVE_REJECTED.includes(res[Symbol.for("songsheetStatus")])) {
+      state.savedSnapshot = null; // The file on disk is unknown or different.
+    } else if (JSON.stringify(state.doc) === state.savedSnapshot) {
+      // Undo returned to the saved song while the rejected save was pending.
+      state.dirty = false;
+    }
+    status.textContent = (state.dirty ? "Unsaved changes · " : "") + "save failed: " + res.error;
     status.style.color = "var(--bad)";
   }
   return res;
@@ -391,17 +438,78 @@ async function saveOnce() {
 function shapeWritesReady(files) {
   const affectsCurrent = !files?.length ||
     files.some(({ album, file }) => album === state.album && file === state.file);
-  const hasDraft = typeof chordEditorHasDraft === "function" && chordEditorHasDraft();
-  return !loadingSong && !savePromise &&
-    (!affectsCurrent || (!state.dirty && !hasDraft));
+  return !loadingSong && !savePromise && (!affectsCurrent || !currentSongHasEdits());
 }
 
-async function refreshAfterShapeWrite(files) {
-  if (!files?.some(({ album, file }) => album === state.album && file === state.file)) return true;
-  if (!shapeWritesReady(files)) return false;
-  await loadSong({ view: state.activeView });
-  return Boolean(state.doc);
+let metadataGeneration = 0;
+
+// Re-read sidebar statuses and print-difference counts without touching the
+// selection or the open document. Only the newest request may publish.
+async function refreshLibraryMetadata() {
+  const generation = ++metadataGeneration;
+  try {
+    const result = await api("/api/albums");
+    if (generation !== metadataGeneration) return true; // A newer request publishes.
+    if (!Array.isArray(result)) return false;
+    albums = result;
+    const records = albums.find((entry) => entry.album === $("albumSel").value)?.songs || [];
+    for (const option of $("songSel").options || []) {
+      const record = records.find((entry) => entry.file === option.value);
+      if (record) option.textContent = `${STATUS_LABEL[record.status] || "○"}  ${record.file}`;
+    }
+    renderSongList();
+    updateProgress();
+    return true;
+  } catch (_error) {
+    return false; // Counts stay stale; the files themselves are unaffected.
+  }
 }
+
+async function reloadCurrentAfterChange(files) {
+  const album = state.album, file = state.file;
+  const isCurrent = () => state.album === album && state.file === file;
+  if (!album || !file ||
+      (files && !files.some((item) => item.album === album && item.file === file))) return "unaffected";
+  if (savePromise) await savePromise;
+  if (!isCurrent()) return "unaffected";
+  if (!loadingSong && state.doc && currentSongHasEdits()) {
+    const status = $("saveStatus");
+    if (status) {
+      status.textContent = "Changed on disk · your unsaved edits were kept";
+      status.style.color = "var(--warn)";
+    }
+    // songRevision stays old on purpose: the server rejects a save over the new file.
+    // Our snapshot no longer matches the disk, so Undo must not report clean.
+    state.savedSnapshot = null;
+    return "conflict";
+  }
+  await loadSong({ view: state.activeView });
+  if (!isCurrent()) return "unaffected";
+  return state.doc || loadingSong ? "reloaded" : "failed";
+}
+
+// Call after anything other than save() changes library files.
+//   files: array of { album, file } (extra keys ignored) naming the files written.
+//          [] refreshes counts only; omit it when the scope is unknown, which
+//          treats the open song as affected.
+// Resolves (never rejects) to { ok, metadata, current }:
+//   metadata: whether the sidebar counts were refreshed
+//   current:  "unaffected" | "reloaded" | "conflict" (unsaved edits kept, song
+//             not reloaded) | "failed" (the reload failed; Retry is shown)
+async function libraryChanged(files) {
+  if (typeof shapesUI === "object" && shapesUI) {
+    shapesUI.loaded = false;
+    shapesUI.stale = true;
+  }
+  const scope = Array.isArray(files) ? files : null;
+  const [current, metadata] = await Promise.all([
+    reloadCurrentAfterChange(scope).catch(() => "failed"), refreshLibraryMetadata(),
+  ]);
+  return { ok: metadata && (current === "unaffected" || current === "reloaded"), metadata, current };
+}
+
+const LibraryState = { changed: libraryChanged };
+if (typeof window !== "undefined") window.LibraryState = LibraryState;
 
 async function openShapeOccurrence(item) {
   if (item.song_index !== 0) {
@@ -524,12 +632,22 @@ function save() {
   if (!flushBlurCommittedInputs()) {
     return saveBlocked((state.dirty ? "Unsaved changes · " : "") + "fix invalid input before saving");
   }
+  const dictDraft = typeof hasDictDraft === "function" && hasDictDraft();
+  // Saving applies drafts but never certifies them: review stays a separate action.
   if (typeof chordEditorHasDraft === "function" && chordEditorHasDraft()) {
-    if (state.activeView !== "bars" && state.activeView !== "chordReview" &&
+    if (!dictDraft && state.activeView !== "bars" && state.activeView !== "chordReview" &&
         typeof showView === "function") showView("bars");
-    const applied = typeof submitActiveChord === "function" && submitActiveChord();
+    const applied = typeof submitActiveChord === "function" &&
+      submitActiveChord({ review: false, allowHidden: true });
     if (!applied) {
       return saveBlocked((state.dirty ? "Unsaved changes · " : "") + "fix or apply chord edits before saving");
+    }
+  }
+  if (dictDraft) {
+    const applied = applyDictDrafts();
+    if (!applied.ok) {
+      return saveBlocked((state.dirty ? "Unsaved changes · " : "") +
+        "fix or cancel Dictionary edits before saving: " + applied.error);
     }
   }
   const button = $("saveBtn");
@@ -542,5 +660,5 @@ function save() {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { confirmDiscard, fillSongs, loadSong, renderSongList, save };
+  module.exports = { LibraryState, confirmDiscard, fillSongs, loadSong, renderSongList, save, selectSong, stepSong };
 }

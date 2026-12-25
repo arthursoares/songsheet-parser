@@ -1,6 +1,8 @@
 import argparse
 import json
 import os
+import re
+import shutil
 import sys
 import threading
 from contextlib import contextmanager
@@ -730,39 +732,149 @@ def test_render_doc_falls_back_when_fork_cannot_preserve_bar_layout(tmp_path, mo
     assert body.count(b'class="bar"') == 5
 
 
-def test_render_doc_counts_blank_measures_when_checking_the_fork(tmp_path, monkeypatch):
+def _chart_doc(*bars, **song):
+    return {
+        "document": {"title": "Album"},
+        "songs": [{"title": "Song", "sections": [{"bars": list(bars)}], **song}],
+    }
+
+
+def test_render_doc_sends_exact_names_and_fingerings_on_the_only_fork_call(monkeypatch):
     from subprocess import CompletedProcess
 
-    root = _corpus(tmp_path)
-    doc = json.loads((root / "1-album" / "01-song-one.json").read_text())
-    doc["songs"][0]["sections"][0]["bars"] = [
+    first, second = "x,3,2,3,3,x", "x,10,12,10,11,x"
+    doc = _chart_doc(
         [],
-        [{"chord": "C"}],
-        [{"chord": "G"}],
-        [{"chord": "F"}],
-    ]
-
+        [{"chord": "%", "text": "Olá"}],
+        [{"chord": "C7/9", "voicing": first, "text": "mundo"}],
+        [{"chord": "C7/9", "voicing": second}, {"chord": "C7/9"}],
+        [{"chord": "C7/9", "voicing": first}],
+        [{"chord": "A13,4"}, {"chord": "%"}],
+    )
     calls = []
 
-    def fork_drops_blank(command, **_kwargs):
+    def fork(command, **_kwargs):
         calls.append(command)
-        assert command[command.index("--expected-bars") + 1] == "4"
-        if "--chart-data" not in command:
-            return CompletedProcess(command, 3)
+        assert command[command.index("--expected-bars") + 1] == "4,2"
         rows = json.loads(Path(command[command.index("--chart-data") + 1]).read_text())
-        assert rows[0][0] == [{"name": "", "voicing": None}]
-        assert len(rows[0]) == 4
-        Path(command[3]).write_text("<html>Four bars</html>")
+        slot = {"name": "C7/9", "voicing": [None, 3, 2, 3, 3, None]}
+        assert rows == [
+            [
+                [{"name": "", "voicing": None}],
+                [{"name": "%", "voicing": None}],
+                [slot],
+                [
+                    {"name": "C7/9", "voicing": [None, 10, 12, 10, 11, None]},
+                    {"name": "C7/9", "voicing": None},
+                ],
+            ],
+            [[slot], [{"name": "A13,4", "voicing": None}, {"name": "%", "voicing": None}]],
+        ]
+        source = Path(command[2]).read_bytes().decode("utf-8")
+        assert "Olá" in source and "mundo" in source
+        Path(command[3]).write_text("<html>chart</html>")
         return CompletedProcess(command, 0)
 
     monkeypatch.setattr("shutil.which", lambda _name: "/fixture/node")
-    monkeypatch.setattr("subprocess.run", fork_drops_blank)
-    status, _, body = S.handle(
-        "POST", "/api/render-doc?style=fork&bars=4", json.dumps(doc).encode(), root
-    )
-    assert status == 200
-    assert body == b"<html>Four bars</html>"
-    assert len(calls) == 2
+    monkeypatch.setattr("subprocess.run", fork)
+    assert S.render_song_doc(doc, 4) == (200, "text/html", b"<html>chart</html>")
+    assert len(calls) == 1
+
+
+def test_real_chart_keeps_every_name_fingering_and_lyric():
+    from html import unescape
+
+    if not shutil.which("node"):
+        pytest.skip("requires Node")
+    low, high = "x,3,2,3,3,x", "x,10,12,10,11,x"
+    bars = [
+        [{"chord": "%", "text": "Olá"}],
+        [{"chord": "C7/9", "voicing": low, "text": "mundo"}],
+        [{"chord": "C7/9", "voicing": low}],
+        [{"chord": "C7/9", "voicing": high}, {"chord": "C7/9"}],
+        [{"chord": "%"}],
+        [{"chord": "A13,4", "text": "fim"}],
+    ]
+    doc = _chart_doc(*bars, composers=["Tom <Jobim>"], key="Dm")
+    status, _, body = S.render_song_doc(doc, 6, diagram_layout="inline")
+    page = body.decode("utf-8")
+    if "Set --chordmark-repo or $CHORDMARK_REPO" in page:
+        pytest.skip("requires the installed optional ChordMark fork")
+    assert status == 200, page
+    names = re.findall(r'class="cmChordSymbol[^"]*">([^<]*)<', page)
+    assert [unescape(name) for name in names] == [e["chord"] for bar in bars for e in bar]
+    shapes = re.findall(r'aria-label="C7/9: ([^"]*), low string to high"', page)
+    assert shapes == ["muted, 3, 2, 3, 3, muted"] * 2 + ["muted, 10, 12, 10, 11, muted"]
+    for text in ("Olá", "mundo", "fim", "Tom &lt;Jobim&gt;"):
+        assert text in page
+
+
+def test_render_doc_reports_lost_bars_without_a_second_attempt(monkeypatch):
+    from subprocess import CompletedProcess
+
+    calls = []
+
+    def fork(command, **_kwargs):
+        calls.append(command)
+        return CompletedProcess(command, 3, "", "")
+
+    monkeypatch.setattr("shutil.which", lambda _name: "/fixture/node")
+    monkeypatch.setattr("subprocess.run", fork)
+    status, _, body = S.render_song_doc(_chart_doc([{"chord": "C"}]), 4)
+    assert status == 422 and "bar boundaries" in body.decode()
+    assert len(calls) == 1
+
+
+def test_render_doc_passes_chart_metadata_to_the_fork(monkeypatch):
+    from subprocess import CompletedProcess
+
+    def bars(count):
+        return [[{"chord": "C"}] for _ in range(count)]
+
+    doc = {
+        "document": {"title": "Album"},
+        "songs": [
+            {
+                "title": "Chega de <Saudade> & não",
+                "composers": ["Tom Jobim", "Vinícius"],
+                "key": "Dm",
+                "note": "private note",
+                # Five bars, a label with no bars, then one bar: three systems.
+                "sections": [
+                    {"bars": bars(5)},
+                    {"label": "Empty", "bars": []},
+                    {"label": "B", "bars": bars(1)},
+                ],
+            },
+            {"title": "Second", "sections": [{"bars": bars(4)}]},
+        ],
+    }
+    calls = []
+
+    def fork(command, **_kwargs):
+        raw = Path(command[command.index("--metadata") + 1]).read_bytes()
+        expected_bars = command[command.index("--expected-bars") + 1]
+        calls.append((raw.decode("utf-8"), expected_bars))
+        Path(command[3]).write_text("<html>chart</html>")
+        return CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("shutil.which", lambda _name: "/fixture/node")
+    monkeypatch.setattr("subprocess.run", fork)
+    assert S.render_song_doc(doc, 4)[0] == 200
+
+    assert len(calls) == 1
+    for raw, expected_bars in calls:
+        assert "não" in raw
+        assert expected_bars == "4,1,1,4"
+        assert json.loads(raw) == [
+            {
+                "title": "Chega de <Saudade> & não",
+                "composers": ["Tom Jobim", "Vinícius"],
+                "key": "Dm",
+                "systems": 3,
+            },
+            {"title": "Second", "composers": [], "key": None, "systems": 1},
+        ]
 
 
 def test_render_doc_prefers_the_fork_when_it_succeeds(tmp_path, monkeypatch):
@@ -975,6 +1087,160 @@ def test_render_target_style(tmp_path):
     assert ctype == "text/html"
     assert b"<!doctype html>" in body
     assert b"Song One" in body
+
+
+@pytest.fixture
+def classic_calls(monkeypatch):
+    """Stand in for render_classic, recording each document it is given."""
+    from types import SimpleNamespace
+
+    calls = []
+
+    def render_song(doc):
+        calls.append(doc)
+        return "<html>clássico</html>"
+
+    monkeypatch.setitem(sys.modules, "render_classic", SimpleNamespace(render_song=render_song))
+    for name in ("render_target_doc", "render_song_doc"):
+        monkeypatch.setattr(S, name, lambda *_a, **_k: pytest.fail("unexpected renderer"))
+    return calls
+
+
+def _classic_request(root, posted, saved_route, posted_route):
+    """Request a saved song, or POST an edited snapshot; return (result, expected doc)."""
+    target = root / "1-album" / "01-song-one.json"
+    original = target.read_bytes()
+    doc = json.loads(original)
+    if not posted:
+        return S.handle("GET", saved_route, b"", root), doc
+    doc["songs"][0]["title"] = "Unsaved title"
+    result = S.handle("POST", posted_route, json.dumps(doc).encode(), root)
+    assert target.read_bytes() == original
+    return result, doc
+
+
+@pytest.mark.parametrize("posted", [False, True])
+def test_classic_preview_renders_the_full_document(tmp_path, classic_calls, posted):
+    result, doc = _classic_request(
+        _corpus(tmp_path),
+        posted,
+        "/api/render/1-album/01-song-one.json?style=classic",
+        "/api/render-doc?style=classic",
+    )
+    assert result == (200, "text/html", "<html>clássico</html>".encode())
+    assert classic_calls == [doc]
+
+
+@pytest.mark.parametrize("posted", [False, True])
+@pytest.mark.parametrize(
+    ("fmt", "ctype"),
+    [("html", "text/html"), ("pdf", "application/pdf"), ("png", "image/png")],
+)
+def test_classic_export(tmp_path, monkeypatch, classic_calls, posted, fmt, ctype):
+    monkeypatch.setattr(S, "_chrome", lambda: "/fake/chrome")
+    monkeypatch.setattr(S, "_chrome_convert", lambda html, kind: f"{kind}:{html}".encode())
+    query = f"1-album/01-song-one.json?fmt={fmt}&style=classic"
+    result, doc = _classic_request(
+        _corpus(tmp_path), posted, f"/api/export/{query}", f"/api/export-doc/{query}"
+    )
+    html = "<html>clássico</html>"
+    expected = html if fmt == "html" else f"{fmt}:{html}"
+    assert result[:3] == (200, ctype, expected.encode())
+    assert f'filename="01-song-one.{fmt}"' in result[3]["Content-Disposition"]
+    assert classic_calls == [doc]
+
+
+def test_classic_render_failure_is_reported_not_exported(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    def broken(_doc):
+        raise ValueError("bad <chart>")
+
+    monkeypatch.setitem(sys.modules, "render_classic", SimpleNamespace(render_song=broken))
+    result = S.handle(
+        "GET", "/api/export/1-album/01-song-one.json?fmt=html&style=classic", b"", _corpus(tmp_path)
+    )
+    assert result[0] == 500 and len(result) == 3
+    assert b"classic render failed: bad &lt;chart&gt;" in result[2]
+
+
+def test_classic_preview_and_export_match_for_the_same_unsaved_edit(tmp_path):
+    """End to end through the real renderer: nothing is stubbed here."""
+    root = _corpus(tmp_path)
+    doc = json.loads((root / "1-album" / "01-song-one.json").read_text())
+    doc["songs"][0]["title"] = "Edited Classic Title"
+    body = json.dumps(doc).encode()
+
+    preview = S.handle("POST", "/api/render-doc?style=classic", body, root)
+    export = S.handle(
+        "POST", "/api/export-doc/1-album/01-song-one.json?fmt=html&style=classic", body, root
+    )
+    lead_sheet = S.handle("POST", "/api/render-doc?style=target", body, root)
+
+    assert preview[:2] == export[:2] == (200, "text/html"), preview[2].decode()
+    assert preview[2] == export[2]
+    assert b"Edited Classic Title" in preview[2]
+    assert lead_sheet[0] == 200
+    assert preview[2] != lead_sheet[2]
+
+
+CLASSIC_ROUTES = [
+    ("GET", "/api/render/1-album/01-song-one.json?style=classic"),
+    ("POST", "/api/render-doc?style=classic"),
+    ("GET", "/api/export/1-album/01-song-one.json?fmt=html&style=classic"),
+    ("POST", "/api/export-doc/1-album/01-song-one.json?fmt=html&style=classic"),
+]
+
+
+@pytest.mark.parametrize(("method", "route"), CLASSIC_ROUTES)
+def test_classic_routes_forward_only_known_layout_fields(tmp_path, monkeypatch, method, route):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def render_song(_doc, **options):
+        calls.append(options)
+        return "<html></html>"
+
+    monkeypatch.setitem(sys.modules, "render_classic", SimpleNamespace(render_song=render_song))
+    root = _corpus(tmp_path)
+    body = (root / "1-album" / "01-song-one.json").read_bytes()
+    for query in (
+        "&font=120&spacing=90&diagramsize=110&margins=80&bars=6&color=red&layout=x",
+        "&spacing=90",
+        "&bars=6&color=red",
+    ):
+        assert S.handle(method, route + query, body, root)[0] == 200
+    assert calls == [
+        {"layout": {"font": "120", "spacing": "90", "diagramsize": "110", "margins": "80"}},
+        {"layout": {"spacing": "90"}},
+        {},
+    ]
+
+
+def test_classic_layout_reaches_the_real_renderer_on_every_route(tmp_path):
+    root = _corpus(tmp_path)
+    body = (root / "1-album" / "01-song-one.json").read_bytes()
+
+    def pages(query):
+        results = [S.handle(method, route + query, body, root) for method, route in CLASSIC_ROUTES]
+        assert [r[0] for r in results] == [200] * 4, results[0][2].decode()
+        assert len({r[2] for r in results}) == 1
+        return results[0][2]
+
+    default = pages("")
+    assert pages("&bars=6&color=red") == default
+    variants = {pages(f"&{f}=110") for f in ("font", "spacing", "diagramsize", "margins")}
+    assert len(variants | {default}) == 5
+
+
+def test_classic_style_leaves_album_export_on_the_lead_sheet(tmp_path, classic_calls):
+    root = _corpus(tmp_path)
+    plain = S.handle("GET", "/api/export-album/1-album?fmt=html", b"", root)
+    styled = S.handle("GET", "/api/export-album/1-album?fmt=html&style=classic", b"", root)
+    assert plain[0] == 200
+    assert styled == plain
+    assert classic_calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -1299,3 +1565,21 @@ def test_main_uses_container_environment_defaults_and_combines_cli_origins(tmp_p
         ),
     }
     assert S.READING_PROPOSALS[("album", "song.json")]["path"] == proposals
+
+
+def test_every_qa_stylesheet_is_served_without_caching(tmp_path):
+    import threading
+    from urllib.request import urlopen
+
+    server = S._make_server(_corpus(tmp_path), 0, "127.0.0.1")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        styles = sorted(path.name for path in S.STATIC_DIR.glob("qa_*.css"))
+        assert "qa_shapes.css" in styles
+        for name in styles:
+            url = f"http://127.0.0.1:{server.server_port}/{name}?v=1"
+            with urlopen(url, timeout=5) as response:
+                assert response.headers["Cache-Control"] == "no-store", name
+    finally:
+        server.shutdown()
+        server.server_close()

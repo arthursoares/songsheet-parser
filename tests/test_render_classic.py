@@ -1,0 +1,248 @@
+import copy
+import re
+
+import pytest
+import render_classic as rc
+
+
+def _doc(*bars, **song):
+    return {
+        "document": {"title": "Test book"},
+        "songs": [{"title": "Paper Boat", "sections": [{"bars": list(bars)}], **song}],
+    }
+
+
+def _body(html):
+    return html.split("<body>", 1)[1]
+
+
+def _units(html):
+    """(chord, lyric) for each unit in reading order, tags removed."""
+    found = re.findall(
+        r'<span class="unit"><span class="ch[^>]*>(.*?)</span><span class="ly[^>]*><span>(.*?)</span>',
+        html,
+    )
+    return [(re.sub(r"<[^>]+>", "", chord), lyric) for chord, lyric in found]
+
+
+def _words(html):
+    return [
+        "".join(lyric for _, lyric in _units(chunk))
+        for chunk in html.split('<span class="word">')[1:]
+    ]
+
+
+def test_page_is_standalone_and_input_is_unchanged():
+    doc = _doc([{"chord": "C", "text": "Morn- ing"}], composers=["Ana Lima", "Rui Sá"])
+    before = copy.deepcopy(doc)
+    html = rc.render_song(doc)
+    assert html.startswith("<!doctype html>")
+    assert "<title>Paper Boat</title>" in html
+    assert "<h1>Paper Boat</h1>" in html
+    assert '<p class="composer">Ana Lima, Rui Sá</p>' in html
+    assert "http" not in html
+    assert doc == before
+
+
+def test_all_source_text_is_escaped():
+    bad = '<img src="x">&'
+    doc = _doc([{"chord": bad, "text": bad}], title=bad, composers=[bad])
+    doc["songs"][0]["sections"][0]["label"] = bad
+    html = rc.render_song(doc)
+    assert "<img" not in html
+    assert html.count("&lt;img") >= 6
+
+
+def test_chords_stay_on_their_first_syllable_in_bar_order():
+    html = rc.render_song(
+        _doc(
+            [{"chord": "C", "text": "Small"}, {"chord": "G7", "text": "boats"}],
+            [{"chord": "%", "text": "drift"}],
+            [{"chord": "F", "text": "home"}],
+        )
+    )
+    assert _units(html) == [("C", "Small"), ("G7", "boats"), ("/", "drift"), ("F", "home")]
+    assert re.findall(r'data-bar="(\d+)"', html) == ["1", "1", "2", "3"]
+    assert 'class="ch repeat"' in html
+
+
+def test_long_fragment_flows_word_by_word_after_the_chord():
+    html = rc.render_song(_doc([{"chord": "C", "text": "over the quiet river tonight"}]))
+    assert _units(html) == [
+        ("C", "over"),
+        ("", "the"),
+        ("", "quiet"),
+        ("", "river"),
+        ("", "tonight"),
+    ]
+
+
+def test_wide_chord_takes_enough_words_to_avoid_a_gap():
+    html = rc.render_song(_doc([{"chord": "C#m7/9", "text": "o a mar de lá"}]))
+    assert _units(html)[0] == ("C#m7/9", "o a mar de")
+
+
+def test_word_continues_across_bars_and_silent_chords():
+    html = rc.render_song(
+        _doc(
+            [{"chord": "C", "text": "lan-"}],
+            [{"chord": "%"}],
+            [{"chord": "G", "text": "tern light"}],
+        )
+    )
+    assert _words(html) == ["lantern", "light"]
+    assert _body(html).count('class="ly join"') == 2
+
+
+def test_word_continues_across_an_unlabeled_page_boundary():
+    doc = _doc()
+    doc["songs"][0]["sections"] = [
+        {"label": None, "bars": [[{"chord": "C", "text": "lan-"}]]},
+        {"label": None, "bars": [[{"chord": "G", "text": "tern"}]]},
+    ]
+    assert _words(rc.render_song(doc)) == ["lantern"]
+
+
+def test_final_and_ordinary_hyphens_are_kept():
+    html = rc.render_song(
+        _doc([{"chord": "C", "text": "guarda-chuva"}, {"chord": "G", "text": "a-"}])
+    )
+    assert _words(html) == ["guarda-chuva", "a-"]
+    assert 'class="ly join"' not in _body(html)
+
+
+def test_diagrams_follow_first_use_and_mark_variants_at_each_occurrence():
+    html = rc.render_song(
+        _doc(
+            [{"chord": "G7", "voicing": "3,x,3,4,3,x"}],
+            [{"chord": "Am7", "voicing": "5,x,5,5,5,x"}],
+            [{"chord": "Am7", "voicing": "x,0,2,0,1,0"}],
+            [{"chord": "G7", "voicing": "3,x,3,4,3,x"}],
+            [{"chord": "Am7"}],
+        )
+    )
+    captions = re.findall(r"<figcaption>(.*?)</figcaption>", html)
+    assert captions == ["G7", "Am7", "Am7<sup>*</sup>"]
+    assert [chord for chord, _ in _units(html)] == ["G7", "Am7", "Am7*", "G7", "Am7?"]
+    assert 'data-bar="3" data-voicing="x,0,2,0,1,0"' in html
+
+
+def test_missing_or_unreadable_voicings_are_named_not_invented():
+    html = rc.render_song(_doc([{"chord": "C"}, {"chord": "D", "voicing": "9,9"}, {"chord": "%"}]))
+    assert '<p class="missing">No diagram for C, D</p>' in html
+    assert "<svg" not in html
+
+
+@pytest.mark.parametrize(
+    "count, sizes", [(0, []), (6, [6]), (7, [7]), (8, [4, 4]), (13, [7, 6]), (15, [5, 5, 5])]
+)
+def test_diagram_rows_are_balanced(count, sizes):
+    rows = rc._balanced_rows(list(range(count)))
+    assert [len(row) for row in rows] == sizes
+    assert sum(rows, []) == list(range(count))
+
+
+def test_diagram_has_four_frets_open_and_muted_strings():
+    svg = rc.diagram((None, 0, 2, 0, 1, 0))
+    assert svg.count("<line x1") == 5 + 6
+    assert svg.count('class="open"') == 3
+    assert svg.count('class="dot"') == 2
+    assert svg.count('class="mute"') == 2
+    assert 'class="nut"' in svg and 'class="fret"' not in svg
+
+
+def test_diagram_starts_at_roman_fret_and_grows_to_hold_wide_shapes():
+    assert ">V</text>" in rc.diagram((None, 5, 7, 5, 6, None))
+    svg = rc.diagram((None, 5, 10, 5, 6, None))
+    height = float(re.search(r'viewBox="0 0 \d+ (\d+)"', svg)[1])
+    assert max(float(y) for y in re.findall(r'class="dot" cx="\d+" cy="([\d.]+)"', svg)) < height
+
+
+def test_labels_instrumentals_and_empty_bars_keep_their_place():
+    doc = _doc()
+    doc["songs"][0]["sections"] = [
+        {"label": "Intro", "bars": [[{"chord": "C"}], [], [{"chord": "%"}]]},
+        {"label": "Tag", "bars": []},
+        {"label": "Verse", "bars": [[{"chord": "F", "text": "Hello"}]]},
+    ]
+    html = rc.render_song(doc)
+    assert re.findall(r'class="label">(.*?)<', html) == ["Intro", "Tag", "Verse"]
+    assert _body(html).count('class="flow instrumental"') == 1
+    assert re.findall(r'data-bar="(\d+)"', html) == ["1", "2", "3", "4"]
+    assert 'data-bar="2" title="Empty bar"' in html
+
+
+def test_every_song_is_rendered_and_sparse_documents_do_not_fail():
+    doc = _doc([{"chord": "C"}])
+    doc["songs"].append({"title": "Second", "sections": []})
+    html = rc.render_song(doc)
+    assert html.count('<article class="song">') == 2
+    assert "<title>Test book</title>" in html
+    assert "No chords or lyrics yet." in html
+    assert "No songs in this document." in rc.render_song({"document": {"title": "x"}, "songs": []})
+
+
+def _settings(html):
+    """The layout values that reached the stylesheet, plus the printed page margin."""
+    values = dict(re.findall(r"--(font|spacing|diagram|margins): ([\d.]+)", html))
+    return values, re.search(r"@page \{ size: A4; margin: (.*?); \}", html)[1]
+
+
+DEFAULT_SETTINGS = (
+    {"font": "1", "spacing": "1", "diagram": "1", "margins": "1"},
+    "13mm 14mm 15mm",
+)
+
+
+def test_layout_defaults_to_the_original_look():
+    doc = _doc([{"chord": "C", "voicing": "x,3,2,0,1,0", "text": "Hello"}])
+    html = rc.render_song(doc)
+    assert _settings(html) == DEFAULT_SETTINGS
+    assert rc.render_song(doc, layout={}) == html
+    assert rc.render_song(doc, layout=dict.fromkeys(rc.LAYOUT_LIMITS, "100")) == html
+
+
+@pytest.mark.parametrize("as_type", [int, str])
+def test_layout_limits_reach_screen_and_print(as_type):
+    def settings(end):
+        layout = {key: as_type(limits[end]) for key, limits in rc.LAYOUT_LIMITS.items()}
+        return _settings(rc.render_song(_doc([{"chord": "C"}]), layout=layout))
+
+    assert settings(0) == (
+        {"font": "0.8", "spacing": "0.7", "diagram": "0.75", "margins": "0.5"},
+        "6.5mm 7mm 7.5mm",
+    )
+    assert settings(1) == (
+        {"font": "1.3", "spacing": "1.6", "diagram": "1.25", "margins": "1.5"},
+        "19.5mm 21mm 22.5mm",
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [None, True, 0, -100, 999, "", " 110", "1e2", "110%", "١١٠", 110.0, float("nan"), [110], "1;}"],
+)
+def test_unusable_layout_values_fall_back_to_the_default(bad):
+    html = rc.render_song(_doc([{"chord": "C"}]), layout=dict.fromkeys(rc.LAYOUT_LIMITS, bad))
+    assert _settings(html) == DEFAULT_SETTINGS
+
+
+@pytest.mark.parametrize("layout", [None, [], "font=120", {"unknown": 120}])
+def test_unusable_layouts_are_ignored(layout):
+    assert _settings(rc.render_song(_doc(), layout=layout)) == DEFAULT_SETTINGS
+
+
+def test_one_bad_value_does_not_discard_the_others():
+    values, _ = _settings(rc.render_song(_doc(), layout={"font": 79, "spacing": "120"}))
+    assert (values["font"], values["spacing"]) == ("1", "1.2")
+
+
+def test_large_diagrams_use_shorter_rows_instead_of_being_squeezed():
+    bars = [[{"chord": f"C{n}", "voicing": f"x,{n},x,x,x,x"}] for n in range(1, 8)]
+
+    def rows(**layout):
+        html = rc.render_song(_doc(*bars), layout=layout)
+        return [row.count("<figure") for row in html.split('class="drow"')[1:]]
+
+    assert rows() == rows(diagramsize=75) == rows(margins=150) == [7]
+    assert rows(diagramsize=125) == [4, 3]

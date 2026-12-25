@@ -1,10 +1,38 @@
 // Shared interaction feedback. Keep guard callers synchronous: a pending dialog
 // returns false and resumes the captured action only after a successful choice.
 let unsavedDialogPending = false;
+let toastTimer = null;
+let toastKind = "";
 
-function showToast(message, action) {
+function hideToast() {
+  if (toastTimer && typeof clearTimeout === "function") clearTimeout(toastTimer);
+  toastTimer = null;
+  toastKind = "";
+  const root = $("toastStatus");
+  if (root) root.hidden = true;
+}
+
+// Toasts leave on their own so they never keep covering an action. Hovering or
+// focusing one holds it open.
+function scheduleToastHide(delay) {
+  if (toastTimer && typeof clearTimeout === "function") clearTimeout(toastTimer);
+  toastTimer = null;
+  if (typeof setTimeout !== "function") return;
+  toastTimer = setTimeout(hideToast, delay);
+  toastTimer?.unref?.();
+}
+
+// "Saved" is only true until the next edit, draft, or song change.
+function clearSavedNotice() {
+  if (toastKind === "saved") hideToast();
+  const status = $("saveStatus");
+  if (status?.textContent === "✓ saved") status.textContent = "";
+}
+
+function showToast(message, action, { kind = "" } = {}) {
   const root = $("toastStatus");
   if (!root) return;
+  toastKind = kind;
   root.innerHTML = "";
   const text = document.createElement("span");
   text.textContent = message;
@@ -20,9 +48,21 @@ function showToast(message, action) {
   dismiss.type = "button";
   dismiss.textContent = "×";
   dismiss.setAttribute("aria-label", "Dismiss notification");
-  dismiss.addEventListener("click", () => { root.hidden = true; });
+  dismiss.addEventListener("click", hideToast);
   root.appendChild(dismiss);
   root.hidden = false;
+  const delay = action ? 10000 : 4000;
+  if (!root._holdWired && typeof root.addEventListener === "function") {
+    root._holdWired = true;
+    for (const type of ["mouseenter", "focusin"]) root.addEventListener(type, () => {
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = null;
+    });
+    for (const type of ["mouseleave", "focusout"]) root.addEventListener(type, () => {
+      if (!root.hidden) scheduleToastHide(4000);
+    });
+  }
+  scheduleToastHide(delay);
 }
 
 function showUndoToast(message) {

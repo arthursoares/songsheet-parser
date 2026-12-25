@@ -1,0 +1,188 @@
+/* Review queue. Load after qa_shell.css. Everything is scoped to .rq-* or to
+   body[data-view=queue]; red marks a difference, amber weak evidence. */
+.review-nav{display:none;align-items:center;gap:6px;height:40px}
+body[data-workspace=review] .review-nav{display:flex}
+body>header .review-nav>button{position:relative;height:100%;padding:0 10px;border:0;border-radius:0;font-size:14px}
+body>header .review-nav>.active{background:transparent;color:var(--text);font-weight:600}
+.review-nav>.active::after{content:"";position:absolute;inset:auto 10px 0;height:2px;background:var(--accent)}
+.review-nav summary{display:flex;align-items:center;gap:8px;padding:0 10px;font-size:14px}
+.review-nav summary::after{content:"";width:6px;height:6px;margin-top:-3px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.review-nav .menu.active>summary{color:var(--text);font-weight:600}
+.review-nav .menu-panel{right:auto;left:0;min-width:290px;z-index:2}
+.review-nav .menu-panel button{padding:7px 10px;text-align:left}
+.review-nav small{display:block;color:var(--muted);font-size:12px;font-weight:400}
+/* One way into Review: the workspace button. */
+#chordReviewToggle{display:none}
+body[data-view=queue] :is(.key-tool,#saveBtn:not(.dirty)){display:none}
+/* Song undo and redo appear only while there is an unsaved song edit to step through. */
+body[data-view=queue]:not([data-song-history=yes]) .edit-history{display:none}
+body[data-view=queue]:not([data-queue-scope=song]) #scanToggle{display:none}
+body[data-view=queue] .col.right{padding:0}
+body[data-view=queue] .col.right>.chord-workspace:has(>#reviewQueue){display:flex;flex-direction:column;overflow:hidden;padding:0}
+
+#reviewQueue{flex:1;min-height:0;display:flex;flex-direction:column;container:queue/inline-size}
+/* The fretboard keeps its own cells. */
+#reviewQueue button:where(:not(#rqFretboard *)){min-height:34px;padding:5px 12px;border:1px solid transparent;border-radius:7px;background:var(--panel-2);font-size:13px}
+#reviewQueue button:where(:not(#rqFretboard *)):enabled:hover{border-color:var(--border-2)}
+#reviewQueue button.rq-quiet{background:transparent;color:var(--muted)}
+#reviewQueue button.rq-quiet:enabled:hover{background:var(--panel-2);color:var(--text);border-color:transparent}
+#reviewQueue button.rq-primary{background:var(--accent);color:var(--accent-ink);font-weight:600}
+#reviewQueue button kbd{margin-left:4px;opacity:.7}
+#reviewQueue :is(h1,h2){margin:0;font-weight:600}
+
+/* ---- scope, status, search ---- */
+.rq-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:10px 14px;border-bottom:1px solid var(--border)}
+.rq-scope,.rq-status{display:flex;gap:2px}
+#reviewQueue .rq-scope button,#reviewQueue .rq-status button{background:transparent;color:var(--muted);white-space:nowrap}
+#reviewQueue .rq-scope [aria-pressed=true]{background:var(--sel);color:var(--text);font-weight:600}
+#reviewQueue .rq-status [aria-pressed=true]{color:var(--text);font-weight:600;border-color:var(--accent)}
+.rq-n{margin-left:3px;font-variant-numeric:tabular-nums;font-weight:400;opacity:.85}
+.rq-find{display:flex;gap:6px;flex:1 1 300px;max-width:460px}
+.rq-find input{flex:1 1 150px;min-width:0;min-height:34px;padding:5px 9px}
+.rq-find select{min-width:0;flex:0 1 160px;min-height:34px}
+.rq-progress{display:flex;align-items:center;gap:8px;margin-left:auto;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rq-progress progress{width:90px;height:5px;accent-color:var(--ok)}
+.rq-message{margin:0;padding:7px 14px;font-size:13px;color:var(--muted)}
+.rq-message:empty{display:none}
+.rq-message:not(:empty){border-bottom:1px solid var(--border)}
+.rq-message[data-kind=ok]{color:var(--ok)}
+.rq-message[data-kind=error]{background:var(--bad-bg);color:var(--bad)}
+.rq-notes:not(:empty){padding:0 14px 8px;border-bottom:1px solid var(--border)}
+.rq-notes{color:var(--warn);font-size:13px}
+.rq-notes p{margin:6px 0 0;text-wrap:pretty}
+#reviewQueue .rq-notes button{min-height:26px;padding:1px 8px}
+
+/* ---- cases ---- */
+.rq-body{flex:1;min-height:0;display:grid;grid-template-columns:288px minmax(0,1fr);}
+.rq-cases{overflow:auto;padding:8px;border-right:1px solid var(--border)}
+.rq-list-text{margin:4px 8px 8px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.rq-cases ul{margin:0;padding:0;list-style:none}
+#reviewQueue .rq-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;width:100%;padding:8px 10px;background:transparent;text-align:left}
+#reviewQueue .rq-row:hover{background:var(--panel)}
+#reviewQueue .rq-row[aria-current]{background:var(--sel)}
+.rq-row-main{display:grid;min-width:0;gap:1px}
+.rq-row b{font:500 17px/1.25 var(--font-display);overflow-wrap:anywhere}
+.rq-row code{color:var(--muted);font:12px/1.4 ui-monospace,monospace}
+.rq-problem{color:var(--bad);font-size:12px}
+.rq-draft{color:var(--warn);font-size:12px}
+.rq-times{flex:none;text-align:right;font-size:15px;line-height:1.3;font-variant-numeric:tabular-nums}
+.rq-times small{color:var(--muted);font-size:12px}
+.rq-songs{display:block}
+
+/* ---- one case ---- */
+.rq-case{min-width:0;overflow:auto;display:flex;flex-direction:column;scroll-padding:12px 0 110px}
+#rqContent{flex:1 0 auto;padding:12px 16px 16px}
+#reviewQueue .rq-back{display:none}
+.rq-empty{padding:12vh 24px;text-align:center;color:var(--muted)}
+#reviewQueue .rq-empty h1{color:var(--text);font:500 24px/1.2 var(--font-display)}
+.rq-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+#reviewQueue .rq-title h1{font:500 32px/1.1 var(--font-display);overflow-wrap:anywhere}
+.rq-title h1:focus:not(:focus-visible){outline:0}
+#rqWhere{color:var(--muted);font-variant-numeric:tabular-nums}
+.rq-step{margin-left:auto}
+.rq-reasons{display:flex;flex-wrap:wrap;gap:2px 14px;margin:2px 0 0;padding:0;list-style:none;color:var(--bad);font-size:13px}
+.rq-reasons [data-reason=unscanned]{color:var(--warn)}
+.rq-compare{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;margin-top:10px;overflow:hidden;border-radius:12px;background:var(--border)}
+.rq-card{display:flex;flex-direction:column;min-width:0;padding:10px 12px;background:var(--panel)}
+#reviewQueue .rq-card h2{margin-bottom:6px;color:var(--muted);font-size:13px}
+.rq-diagram,.rq-crop{flex:1;display:grid;place-content:center;justify-items:center;gap:6px;min-height:138px}
+.rq-diagram svg{display:block;width:100%;max-width:220px;height:auto}
+.rq-diagram code{font:13px/1.4 ui-monospace,monospace}
+.rq-crop img{display:block;max-width:100%;height:124px;object-fit:contain;background:var(--paper);border-radius:6px}
+.rq-basis{color:var(--muted)}
+.rq-basis.is-weak,.rq-nocrop{color:var(--warn)}
+.rq-basis,.rq-nocrop{font-size:12px;line-height:1.35;text-align:center;text-wrap:balance}
+.rq-difference{margin:8px 0;color:var(--muted);text-wrap:pretty}
+.rq-difference[data-result=differs]{color:var(--bad);font-weight:600}
+.rq-difference[data-result=matches]{color:var(--ok)}
+.rq-context{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;min-height:52px;font-size:13px}
+.rq-place{flex:0 1 auto;color:var(--muted)}
+.rq-place b{color:var(--text)}
+.rq-bars{display:flex;min-width:0;min-height:44px;overflow-x:auto}
+.rq-bar{position:relative;display:flex;gap:10px;padding:2px 12px 2px 20px;border-left:1px solid var(--border-2);color:var(--muted)}
+.rq-bar:last-child{border-right:1px solid var(--border-2)}
+.rq-bar>small{position:absolute;left:4px;top:1px;font-size:10px}
+.rq-bar>span{display:grid;align-content:start;white-space:nowrap}
+.rq-bar.is-here{color:var(--text)}
+.rq-bar .is-chord b{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px;text-decoration-color:var(--accent)}
+.rq-links{margin-left:auto}
+
+/* ---- contact sheet ---- */
+.rq-sheet-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;margin-top:10px}
+#reviewQueue .rq-sheet-head h2{font-size:14px}
+.rq-sheet{display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:8px;margin:6px 0 0;padding:0;list-style:none}
+.rq-tile{display:flex;flex-direction:column;min-width:0;border-radius:9px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--border)}
+.rq-tile.is-focused{box-shadow:inset 0 0 0 1px var(--muted)}
+.rq-tile.is-selected{background:var(--sel);box-shadow:inset 0 0 0 2px var(--accent)}
+#reviewQueue .rq-tile>button{display:grid;place-items:center;height:82px;padding:5px;background:transparent;border:0}
+.rq-tile img{display:block;width:100%;height:72px;object-fit:contain;background:var(--paper);border-radius:5px}
+.rq-tile label{display:flex;gap:8px;align-items:flex-start;padding:4px 8px 8px;font-size:12px;line-height:1.35;cursor:pointer}
+.rq-tile label span{min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.rq-tile label :is(b,em){display:block}
+.rq-tile label em{color:var(--muted);font-style:normal}
+.rq-tile input{flex:none;width:17px;height:17px;margin:0}
+
+.rq-inferred{color:var(--warn)!important}
+
+/* ---- correction ---- */
+.rq-edit{margin-top:12px;padding:14px;border-radius:12px;background:var(--panel-2)}
+#reviewQueue .rq-edit h2{margin-bottom:10px;font-size:15px}
+.rq-edit-grid{display:flex;flex-wrap:wrap;gap:16px 28px;margin-bottom:12px}
+.rq-edit-grid>div:first-child{flex:1 1 220px;max-width:340px}
+.rq-edit label{display:block;margin-bottom:4px;color:var(--muted);font-size:13px}
+#rqEdit[inert]{opacity:.5}
+#rqName{width:100%;min-height:40px;font-size:17px}
+.rq-names{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+#reviewQueue .rq-names button{background:var(--field)}
+.rq-fit{margin:8px 0 0;color:var(--bad);font-size:13px}
+#rqFretboard{flex:0 1 280px}
+
+/* ---- decision bar: always in reach, with exact counts ---- */
+.rq-actions{position:sticky;bottom:0;z-index:2;padding:10px 16px;background:var(--bg);border-top:1px solid var(--border)}
+.rq-buttons{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#reviewQueue .rq-buttons button{min-height:38px;font-variant-numeric:tabular-nums}
+.rq-selected{margin-right:8px;font-size:13px;font-variant-numeric:tabular-nums}
+.rq-warnings{color:var(--warn);font-size:13px}
+.rq-warnings p{margin:0 0 6px}
+
+@container queue (max-width:760px){
+  .rq-body{grid-template-columns:minmax(0,1fr)}
+  .rq-cases{border-right:0}
+  .rq-case{display:none}
+  .rq-case-open .rq-cases,.rq-case-open .rq-find{display:none}
+  .rq-case-open .rq-case{display:flex}
+  .rq-progress{margin-left:0}
+  #reviewQueue .rq-back{display:inline-flex;align-items:center;align-self:flex-start;gap:4px;margin:4px 6px 0}
+  #rqContent{padding-top:4px}
+}
+/* With nothing to list there is no case to open, so show the explanation. */
+@container queue (max-width:760px){
+  #reviewQueue:has(#rqEmpty:not([hidden])) .rq-cases{display:none}
+  #reviewQueue:has(#rqEmpty:not([hidden])) .rq-case{display:flex}
+  #reviewQueue:has(#rqEmpty:not([hidden])) .rq-back{display:none}
+}
+@container queue (max-width:520px){
+  .rq-head{gap:6px;padding:8px 10px}
+  .rq-scope,.rq-status{flex:1 0 100%}
+  #reviewQueue :is(.rq-scope,.rq-status) button{flex:1 1 auto;min-height:40px;padding:4px 6px}
+  .rq-find{flex-basis:100%;max-width:none}
+  .rq-case-open :is(.rq-status,.rq-progress){display:none}
+  .rq-compare{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rq-card:first-child{grid-column:1/-1}
+  .rq-crop{min-height:96px}
+  .rq-crop img{height:96px}
+  .rq-diagram{min-height:104px}
+  .rq-sheet{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}
+  .rq-links{margin-left:-12px}
+  .rq-actions{padding:8px 10px}
+  .rq-actions kbd{display:none}
+  .rq-selected{flex:1 0 100%}
+  #reviewQueue .rq-buttons button{min-height:42px;flex:1 1 auto}
+  #reviewQueue .rq-tile>button{min-height:82px}
+  .rq-tile input{width:20px;height:20px}
+}
+@media (max-width:599px){
+  body[data-workspace=review] .review-nav{flex:1}
+  body[data-view=queue] .context-tools{flex:0 0 auto}
+  body[data-view=queue] #scanToggle span{display:none}
+}

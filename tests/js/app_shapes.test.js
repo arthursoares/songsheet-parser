@@ -791,6 +791,7 @@ test("openShapesForEntry shows loading/error state in #shapeDetail and works wit
     $: (id) => isolatedEls[id],
     applyLayoutToggles() {},
     renderShapes() {},
+    document: { querySelectorAll: () => [] },
     esc: (v) => String(v),
     api: async () => ({ id: "g1" }),
     URLSearchParams,
@@ -812,6 +813,7 @@ test("openShapesForEntry shows loading/error state in #shapeDetail and works wit
     $: (id) => withShapesEls[id],
     applyLayoutToggles() {},
     renderShapes() {},
+    document: { querySelectorAll: () => [] },
     syncShapeControls() {},
     setShapeStatus: (msg, kind) => statuses.push({ msg, kind }),
     openShapeGroup: async () => true,
@@ -834,4 +836,42 @@ test("openShapesForEntry shows loading/error state in #shapeDetail and works wit
   assert.equal(withShapesCtx.shapesUI.detailPending, false);
   assert.match(withShapesEls.shapeDetail.innerHTML, /shape-error.*No matching shape/);
   assert.deepEqual(statuses.at(-1), { msg: "No matching shape", kind: "error" });
+});
+
+test("a shape write reconciles the library and reports a kept local draft", async (t) => {
+  const previous = { ...Shapes.shapesUI };
+  const elements = { shapeStatus: { dataset: {}, setAttribute() {} } };
+  const files = [{ album: "Book", file: "song.json" }];
+  const item = { id: "occ", editable: true, editorial: "x,3,2,0,1,0", ...files[0] };
+  const changed = [];
+  let current = "unaffected", metadata = true;
+  t.after(() => {
+    Object.assign(Shapes.shapesUI, previous);
+    for (const name of ["$", "api", "window", "LibraryState", "shapeWritesReady"]) delete global[name];
+  });
+  global.$ = (id) => elements[id];
+  global.shapeWritesReady = () => true;
+  global.window = { ChordNaming: {
+    validateName: () => ({ valid: true }), suggestNames: () => [], shapeNameMatchesVoicing: () => true,
+  } };
+  global.api = async () => ({ ok: true, batch_id: "b", entries: 1, songs: 1, files });
+  global.LibraryState = { changed: async (scope) => { changed.push(scope); return { current, metadata }; } };
+  const apply = async () => {
+    Object.assign(Shapes.shapesUI, {
+      container: null, detail: { id: "s", voicing: "x,3,2,0,1,0", occurrences: [item] },
+      targetVoicing: "x,3,2,0,3,0", targetName: "", selected: new Set(["occ"]), writePending: false,
+    });
+    await Shapes.applySelectedShapeOccurrences();
+    return elements.shapeStatus;
+  };
+  assert.equal((await apply()).dataset.kind, "success");
+  current = "conflict";
+  assert.match((await apply()).textContent, /unsaved edits were kept/);
+  assert.equal(elements.shapeStatus.dataset.kind, "error");
+  current = "unaffected"; metadata = false;
+  assert.match((await apply()).textContent, /counts could not be refreshed/);
+  assert.deepEqual(changed, [files, files, files]);
+  metadata = true;
+  await Shapes.undoLatestShapeBatch();
+  assert.equal(changed.length, 4);
 });

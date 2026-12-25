@@ -2,7 +2,7 @@
 // (CodeMirror) views.
 function showView(which, resume) {
   const retry = resume || (() => showView(which));
-  if (!state.doc && which !== "shapes") which = "bars";
+  if (!state.doc && which !== "shapes" && which !== "queue") which = "bars";
   if (state.activeView === "lyrics" && which !== "lyrics" &&
       typeof confirmLyricDraftDiscard === "function" && !confirmLyricDraftDiscard(retry)) return false;
   if (state.activeView === "chordReview" && which !== "chordReview" &&
@@ -10,12 +10,15 @@ function showView(which, resume) {
     if (state.doc && !confirmChordDraftDiscard(retry)) return false;
     closeChordEditor();
   }
+  if (state.activeView === "dict" && which !== "dict" && typeof window !== "undefined" &&
+      window.DraftGuard?.confirmLeave?.(retry) === false) return false;
   if (state.activeView === "json" && which !== "json" && hasUnappliedJsonEdits()) {
     if (!confirmJsonDraftDiscard(retry)) return false;
     resetJsonEditorState();
   }
   const wasChordReview = state.activeView === "chordReview";
   const wasShapes = state.activeView === "shapes";
+  const queue = which === "queue", wasQueue = state.activeView === "queue";
   if (which === "shapes" && !wasShapes) state.lastSongView = state.activeView;
   const shapes = which === "shapes";
   const reviewing = which === "chordReview";
@@ -24,17 +27,15 @@ function showView(which, resume) {
   if (state.activeView === "harmony" && which !== "harmony" &&
       typeof hmStopPlayback === "function") hmStopPlayback();
   if (state.activeView === "preview" && which !== "preview") setPreviewSnapshot(null);
+  if (wasQueue && !queue) window.ReviewQueue?.leave?.(which);
   state.activeView = which;
+  state.phoneScan = false;
   if (typeof hmSyncBackLink === "function") hmSyncBackLink();
   if ($("barsDisplay")) $("barsDisplay").hidden = which !== "bars";
   $("shapes")?.classList.toggle("hidden", !shapes);
-  for (const [id, active] of [["workspaceSongs", !shapes], ["workspaceShapes", shapes]]) {
-    const button = $(id);
-    button?.classList.toggle("active", active);
-    button?.setAttribute("aria-pressed", String(active));
-  }
   $("bars").classList.toggle("hidden", which !== "bars" && !reviewing);
   $("chordReview").classList.toggle("hidden", !reviewing);
+  $("reviewQueue")?.classList.toggle("hidden", !queue);
   $("chordReviewToggle").classList.toggle("active", reviewing);
   $("chordReviewToggle").setAttribute("aria-pressed", String(reviewing));
   $("chordReviewToggle").disabled = !state.doc || !state.doc.songs?.length;
@@ -46,18 +47,32 @@ function showView(which, resume) {
   $("harmony").classList.toggle("hidden", which !== "harmony");
   $("preview").classList.toggle("hidden", which !== "preview");
   $("json").classList.toggle("hidden", which !== "json");
-  for (const [label, view] of [
-    ["Bars", "bars"], ["Lyrics", "lyrics"], ["Review", "review"], ["Dict", "dict"],
-    ["Harmony", "harmony"], ["Preview", "preview"], ["Json", "json"],
+  const tabs = document.querySelectorAll?.(".viewtabs") || [];
+  for (const [id, view] of [
+    ["tabBars", "bars"], ["tabLyrics", "lyrics"], ["tabSongDict", "dict"],
+    ["tabQueue", "queue"], ["reviewStep", "chordReview"], ["tabDict", "dict"], ["workspaceShapes", "shapes"],
+    ["tabHarmony", "harmony"], ["tabPreview", "preview"],
+    ["tabReview", "review"], ["tabJson", "json"],
   ]) {
-    const tab = $(`tab${label}`);
+    const tab = $(id);
+    if (!tab) continue;
     tab.classList.toggle("active", which === view);
-    tab.setAttribute("aria-selected", String(which === view || (reviewing && view === "bars")));
-    tab.tabIndex = which === view || (reviewing && view === "bars") ? 0 : -1;
-    tab.disabled = !state.doc && view !== "bars";
+    tab.disabled = !state.doc && !["bars", "shapes", "queue"].includes(view);
+    if (id !== "tabSongDict" && ["review", "json", "queue", "chordReview", "dict", "shapes"].includes(view)) {
+      if (which === view) tab.setAttribute("aria-current", "page"); else tab.removeAttribute?.("aria-current");
+      continue; // plain buttons, not tabs
+    }
+    tab.setAttribute("aria-selected", String(which === view));
+    tab.tabIndex = which === view ? 0 : -1;
   }
+  // A tab list always keeps one stop, even while another workspace is open.
+  tabs.forEach((group) => {
+    const items = [...group.querySelectorAll("button")];
+    if (!items.some((tab) => tab.tabIndex === 0)) (items.find((tab) => !tab.disabled) || items[0]).tabIndex = 0;
+  });
+  if (typeof Shell === "object") Shell.sync(which);
   if (typeof updateChordReviewEntryPoint === "function") updateChordReviewEntryPoint();
-  if (wasChordReview !== reviewing || wasShapes !== shapes) applyLayoutToggles();
+  if (typeof Shell === "object" || wasChordReview !== reviewing || wasShapes !== shapes || wasQueue !== queue) applyLayoutToggles();
   if (wasChordReview && !reviewing) syncChordChip(null);
   if (which === "lyrics") renderLyrics();
   if (which === "review") renderReview();
@@ -66,6 +81,7 @@ function showView(which, resume) {
   if (which === "preview") renderPreview();
   if (which === "json") renderJson();
   if (shapes) renderShapes();
+  if (queue) window.ReviewQueue?.show?.(!wasQueue);
 }
 
 async function openShapesForEntry(si, bi, ei) {
@@ -650,6 +666,76 @@ const PREVIEW_EXPORTS = {
   pvExportChordpro: "chordpro",
 };
 
+// Classic Songbook page layout. A reading preference kept in this browser; it is
+// never written to the song. Percentages: [server field, lowest, highest].
+const PREVIEW_LAYOUT_KEY = "qaClassicLayout";
+const PREVIEW_LAYOUT_DELAY = 150;
+const PREVIEW_LAYOUT = {
+  pvFont: ["font", 80, 130], pvSpacing: ["spacing", 70, 160],
+  pvDiagramSize: ["diagramsize", 75, 125], pvMargins: ["margins", 50, 150],
+};
+const previewLayout = { font: 100, spacing: 100, diagramsize: 100, margins: 100 };
+let previewLayoutTimer = null;
+let previewScroll = 0;
+let previewSourceCache = null;
+
+function previewLayoutQuery(style) {
+  return style !== "classic" ? "" :
+    Object.values(PREVIEW_LAYOUT).map(([field]) => `&${field}=${previewLayout[field]}`).join("");
+}
+
+function syncPreviewLayoutControls() {
+  for (const [id, [field]] of Object.entries(PREVIEW_LAYOUT)) {
+    const reading = `${previewLayout[field]}%`;
+    $(id).value = String(previewLayout[field]);
+    $(id).setAttribute("aria-valuetext", reading);
+    $(`${id}Value`).textContent = reading;
+  }
+}
+
+// The chart on screen is out of date as soon as a value changes, so exports wait
+// for the new one. Drags are grouped into one render per short interval.
+function previewLayoutChanged() {
+  syncPreviewLayoutControls();
+  try { localStorage.setItem(PREVIEW_LAYOUT_KEY, JSON.stringify(previewLayout)); }
+  catch { /* The layout still applies until the page is closed. */ }
+  if (state.activeView !== "preview" || !state.doc || $("pvStyle").value !== "classic") return;
+  if (previewLoaded) previewScroll = $("previewFrame").contentWindow?.scrollY || 0;
+  previewRequest += 1;
+  setPreviewSnapshot(null);
+  if (previewLayoutTimer !== null) return;
+  previewLayoutTimer = setTimeout(() => {
+    previewLayoutTimer = null;
+    if (state.activeView === "preview") renderPreview(true);
+  }, PREVIEW_LAYOUT_DELAY);
+}
+
+function wirePreviewLayout() {
+  if (!$("pvLayout")) return;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(PREVIEW_LAYOUT_KEY)); }
+  catch { /* Storage is optional; start from the defaults. */ }
+  for (const [id, [field, low, high]] of Object.entries(PREVIEW_LAYOUT)) {
+    const value = saved?.[field];
+    if (Number.isInteger(value) && value >= low && value <= high) previewLayout[field] = value;
+    $(id).addEventListener("input", () => {
+      previewLayout[field] = Number($(id).value);
+      previewLayoutChanged();
+    });
+  }
+  $("pvLayoutReset").addEventListener("click", () => {
+    if (Object.values(previewLayout).every((value) => value === 100)) return;
+    for (const field of Object.keys(previewLayout)) previewLayout[field] = 100;
+    previewLayoutChanged();
+  });
+  // Small screens fold the sliders away (see qa_base.css); larger ones always show them.
+  $("pvLayoutToggle")?.addEventListener("click", () => {
+    const open = $("pvLayout").classList.toggle("open");
+    $("pvLayoutToggle").setAttribute("aria-expanded", String(open));
+  });
+  syncPreviewLayoutControls();
+}
+
 function setPreviewSnapshot(snapshot, loaded = false) {
   previewSnapshot = snapshot;
   previewLoaded = loaded;
@@ -672,6 +758,10 @@ function previewMessage(text, error = false) {
   message.setAttribute?.("role", error ? "alert" : "status");
 }
 
+function previewSourceMatches({ docBody, bars }) {
+  return previewSourceCache?.docBody === docBody && previewSourceCache.bars === bars;
+}
+
 async function togglePreviewSource() {
   const show = $("pvSource").checked;
   $("cmSource").classList.toggle("hidden", !show);
@@ -681,31 +771,65 @@ async function togglePreviewSource() {
   if (!show || !snapshot) return;
   const ta = $("cmSource"), copy = $("cmCopy");
   if ($("pvPreviewMsg").dataset?.kind === "error") previewMessage("");
-  if (snapshot.source !== undefined) {
-    ta.value = snapshot.source;
+  // The source depends only on the song and bars per line, so restyling reuses it.
+  if (!previewSourceMatches(snapshot)) {
+    previewSourceCache = { docBody: snapshot.docBody, bars: snapshot.bars, text: undefined, pending: null };
+  }
+  const cache = previewSourceCache;
+  if (cache.text !== undefined) {
+    ta.value = cache.text;
     if (copy) copy.disabled = false;
     return;
   }
   ta.value = "Generating source…";
   if (copy) copy.disabled = true;
   try {
-    const response = await fetch(`/api/chordmark-doc?bars=${snapshot.bars}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: snapshot.docBody,
-    });
-    const source = await response.text();
+    cache.pending ||= (async () => {
+      const response = await fetch(`/api/chordmark-doc?bars=${snapshot.bars}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: snapshot.docBody,
+      });
+      const text = await response.text();
+      if (!response.ok) throw new Error(text);
+      return text;
+    })();
+    const source = cache.text = await cache.pending;
     if (request !== previewSourceRequest || snapshot !== previewSnapshot) return;
-    if (!response.ok) throw new Error(source);
-    snapshot.source = source;
     ta.value = source;
     if (copy) copy.disabled = false;
   } catch (error) {
+    cache.pending = null;
     if (request !== previewSourceRequest || snapshot !== previewSnapshot) return;
     ta.value = "";
     previewMessage(`Could not build ChordMark: ${error.message}`, true);
   }
 }
 
-async function renderPreview() {
+// Classic Songbook has its own page layout sliders in place of these options. Their
+// values stay as they were for the other styles and for the album export.
+function syncPreviewOptions(style) {
+  const fixed = style === "classic";
+  if ($("pvLayout")) $("pvLayout").hidden = !fixed;
+  if ($("pvLayoutToggle")) $("pvLayoutToggle").hidden = !fixed;
+  for (const id of ["pvDict", "pvBars", "pvDiagrams"]) {
+    const select = $(id), label = select.closest?.("label");
+    select.disabled = fixed;
+    if (label) label.hidden = fixed;
+  }
+  if (fixed) return;
+  const dictionary = $("pvDict"), inline = $("pvDiagrams").value === "inline";
+  dictionary.disabled = style === "fork" || inline;
+  dictionary.title = style === "fork" ? "Dictionary grouping is available in Lead Sheet style." :
+    inline ? "Dictionary grouping is unavailable for inline-only diagrams." : "Group diagrams by voicing or chord name.";
+}
+
+// layoutOnly: a slider moved. Keep the chart, its scroll position, and the toolbar
+// steady, so nothing shifts under the pointer while dragging.
+async function renderPreview(layoutOnly = false) {
+  if (previewLayoutTimer !== null) {
+    clearTimeout(previewLayoutTimer);
+    previewLayoutTimer = null;
+  }
+  if (!layoutOnly) previewScroll = 0;
   if (!state.doc) {
     previewRequest += 1;
     setPreviewSnapshot(null);
@@ -720,24 +844,26 @@ async function renderPreview() {
     state.album === album && state.file === file && state.doc === doc;
   setPreviewSnapshot(null);
   const frame = $("previewFrame");
-  if (frame.style) frame.style.opacity = "0.55";
-  previewMessage("Rendering…");
+  if (!layoutOnly) {
+    if (frame.style) frame.style.opacity = "0.55";
+    previewMessage("Rendering…");
+  } else if ($("pvPreviewMsg").dataset?.kind === "error") previewMessage("");
   const style = $("pvStyle").value;
-  const dictionary = $("pvDict");
-  const dict = dictionary.value;
+  const dict = $("pvDict").value;
   const diagrams = $("pvDiagrams").value;
-  dictionary.disabled = style === "fork" || diagrams === "inline";
-  dictionary.title = style === "fork" ? "Dictionary grouping is available in Lead Sheet style." :
-    diagrams === "inline" ? "Dictionary grouping is unavailable for inline-only diagrams." : "Group diagrams by voicing or chord name.";
+  syncPreviewOptions(style);
   const bars = $("pvBars").value;
-  togglePreviewSource();
-  $("cmSource").value = "";
-  if ($("cmCopy")) $("cmCopy").disabled = true;
-
+  const layout = previewLayoutQuery(style);
   const docBody = JSON.stringify(doc);
+  togglePreviewSource();
+  if (!previewSourceMatches({ docBody, bars }) || previewSourceCache.text === undefined) {
+    $("cmSource").value = "";
+    if ($("cmCopy")) $("cmCopy").disabled = true;
+  }
+
   try {
     const res = await fetch(
-      `/api/render-doc?style=${style}&dict=${dict}&diagrams=${diagrams}&bars=${bars}`,
+      `/api/render-doc?style=${style}&dict=${dict}&diagrams=${diagrams}&bars=${bars}${layout}`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: docBody });
     const html = await res.text();
     if (!isCurrent()) return;
@@ -746,20 +872,20 @@ async function renderPreview() {
     let note = "";
     if (fallback) {
       $("pvStyle").value = "target";
-      dictionary.disabled = diagrams === "inline";
-      dictionary.title = diagrams === "inline" ? "Dictionary grouping is unavailable for inline-only diagrams." : "Group diagrams by voicing or chord name.";
+      syncPreviewOptions("target");
       note = res.headers.get("X-Songsheet-Preview-Reason") === "bar-layout"
         ? "Showing Lead Sheet to preserve this chart’s bar layout."
         : "Chord Chart renderer unavailable. Showing Lead Sheet.";
     }
     setPreviewSnapshot({
-      album, file, docBody, request, style: fallback ? "target" : style, dict, diagrams, bars,
+      album, file, docBody, request, style: fallback ? "target" : style, dict, diagrams, bars, layout,
     });
     frame.onload = () => {
       if (!isCurrent() || previewSnapshot?.request !== request) return;
       const marker = frame.contentDocument?.querySelector('meta[name="songsheet-preview"]');
       if (marker?.content !== String(request)) return;
       previewLoaded = true;
+      if (previewScroll) frame.contentWindow?.scrollTo(0, previewScroll);
       if (frame.style) frame.style.opacity = "1";
       if ($("pvPreviewMsg").dataset?.kind !== "error") previewMessage(note);
       syncPreviewExportControls();
@@ -772,6 +898,7 @@ async function renderPreview() {
     await togglePreviewSource();
   } catch (e) {
     if (!isCurrent()) return;
+    if (frame.style) frame.style.opacity = "0.55";
     previewMessage(`Preview failed: ${e.message}. Change a preview option to retry.`, true);
   }
 }
@@ -780,6 +907,7 @@ async function renderPreview() {
 // download from a blob URL, so we get real completion feedback ("Exported ✓" /
 // "Export failed: …") instead of a fire-and-forget anchor click.
 function wireExport() {
+  wirePreviewLayout();
   const a = (id) => encodeURIComponent(id);
   const flash = (m, kind = "info") => {
     const s = $("pvExportMsg");
@@ -855,9 +983,9 @@ function wireExport() {
     $(id).addEventListener("click", () => {
       const snapshot = currentPreview();
       if (!snapshot) return;
-      const { album, file, style, dict, diagrams, bars, docBody } = snapshot;
+      const { album, file, style, dict, diagrams, bars, layout, docBody } = snapshot;
       const url = `/api/export-doc/${a(album)}/${a(file)}?fmt=${fmt}` +
-        `&style=${style}&dict=${dict}&diagrams=${diagrams}&bars=${bars}`;
+        `&style=${style}&dict=${dict}&diagrams=${diagrams}&bars=${bars}${layout}`;
       exportBlob(url, `Exporting ${fmt}…`, `${file.replace(/\.json$/i, "")}.${fmt}`, docBody);
     });
   }

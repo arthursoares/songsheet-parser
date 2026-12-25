@@ -487,15 +487,14 @@ def _mandatory_legacy_alignment(entries: list, rows: list) -> list:
     return [candidates[0] for candidates in by_rank.values() if len(candidates) == 1]
 
 
-def legacy_page_records(doc: dict, album: str, pdf_dir: Path, cache_dir: Path) -> dict:
-    """Conservative per-song legacy map in the scan geometry input format."""
+def _legacy_pairs(reader, doc: dict, album: str) -> list[dict]:
+    """Conservative diagram pairs for the first song of an unlinked document."""
     if not doc["songs"] or doc.get("_meta", {}).get("legacy_scan_order_changed"):
-        return {}
-    reader = _SourceReader(pdf_dir, cache_dir)
+        return []
     song = doc["songs"][0]
     pdf, raw = _legacy_scan_rows(reader, album, song)
     if pdf is None:
-        return {}
+        return []
     rows = _decoded_legacy_rows(raw)
     voiced, all_entries = _eligible(song)
     exact_entries = (
@@ -513,22 +512,40 @@ def legacy_page_records(doc: dict, album: str, pdf_dir: Path, cache_dir: Path) -
     else:
         pairs = _mandatory_legacy_alignment(all_entries, rows)
 
-    groups = {}
+    found = []
     entries = exact_entries if exact_entries is not None else all_entries
     for entry_index, row_index, basis in pairs:
-        si, bi, ei, _entry = entries[entry_index]
-        page, row, _shape = rows[row_index]
+        si, bi, ei, entry = entries[entry_index]
+        page, row, shape = rows[row_index]
         box = row.get("box")
-        page_image = reader.page(pdf, page)
-        height, width = page_image.shape
-        if not _valid_box(box, {"height": int(height), "width": int(width)}):
-            continue
-        groups.setdefault((pdf, page), []).append(
+        height, width = reader.page(pdf, page).shape
+        native = {"height": int(height), "width": int(width)}
+        if _valid_box(box, native):
+            found.append(
+                {
+                    "position": (si, bi, ei),
+                    "entry": entry,
+                    "shape": shape,
+                    "pdf": pdf,
+                    "page": page,
+                    "box": box,
+                    "native_image": native,
+                    "basis": basis,
+                }
+            )
+    return found
+
+
+def legacy_page_records(doc: dict, album: str, pdf_dir: Path, cache_dir: Path) -> dict:
+    """Conservative per-song legacy map in the scan geometry input format."""
+    groups = {}
+    for pair in _legacy_pairs(_SourceReader(pdf_dir, cache_dir), doc, album):
+        groups.setdefault((pair["pdf"], pair["page"]), []).append(
             {
-                "observation_id": ":".join(map(str, (si, bi, ei))),
-                "crop_box": box,
-                "native_image": {"height": int(height), "width": int(width)},
-                "basis": basis,
+                "observation_id": ":".join(map(str, pair["position"])),
+                "crop_box": pair["box"],
+                "native_image": pair["native_image"],
+                "basis": pair["basis"],
             }
         )
     return groups
@@ -659,6 +676,137 @@ def _rematch_items(reader, song, items):
     return kept
 
 
+def _song_matches(reader, doc, album, song_file, document_sha, song_index):
+    """Return ``(shape, occurrence)`` for each entry with a current scan match."""
+    song = doc["songs"][song_index]
+    items = []
+    for si, bi, ei, entry in _entries(song):
+        if not entry.get("observation_id"):
+            continue
+        recorded = _recorded_item(reader, doc, entry)
+        if recorded is None:
+            continue
+        shape, pdf, page_number, box = recorded
+        items.append(
+            (
+                shape,
+                _occurrence(
+                    album=album,
+                    song_file=song_file,
+                    document_sha=document_sha,
+                    song=song,
+                    song_index=song_index,
+                    position=(si, bi, ei),
+                    entry=entry,
+                    pdf=pdf,
+                    pdf_sha=reader.digest(pdf),
+                    page=page_number,
+                    box=box,
+                    basis=RECORDED_BASIS,
+                    editable=shape["editable"],
+                ),
+                entry,
+            )
+        )
+    legacy = (
+        []
+        if doc.get("_meta", {}).get("legacy_scan_order_changed")
+        else _legacy_items(reader, album, song)
+    )
+    for shape, pdf, page_number, box, position, entry in legacy:
+        items.append(
+            (
+                shape,
+                _occurrence(
+                    album=album,
+                    song_file=song_file,
+                    document_sha=document_sha,
+                    song=song,
+                    song_index=song_index,
+                    position=position,
+                    entry=entry,
+                    pdf=pdf,
+                    pdf_sha=reader.digest(pdf),
+                    page=page_number,
+                    box=box,
+                    basis=LEGACY_BASIS,
+                    editable=shape["editable"],
+                ),
+                entry,
+            )
+        )
+    return [(shape, row) for shape, row, _entry in _rematch_items(reader, song, items)]
+
+
+def _aligned_review_matches(reader, doc, album, song_file, document_sha, current) -> list:
+    """Uniquely aligned printed matches, for review evidence only.
+
+    These come from songs whose diagram and chord counts differ, so the Shapes
+    index leaves them out and they never become eligible for its batches.
+    """
+    if not doc["songs"]:
+        return []
+    song = doc["songs"][0]
+    if any(entry.get("observation_id") for _si, _bi, _ei, entry in _entries(song)):
+        return []
+
+    def crop_key(row):
+        return row["pdf"], row["page"], tuple(row["box"])
+
+    matched = {(row["si"], row["bi"], row["ei"]) for _, row in current if row["song_index"] == 0}
+    claimed = {crop_key(row) for _, row in current}
+    found = []
+    for pair in _legacy_pairs(reader, doc, album):
+        if (
+            pair["basis"] != LEGACY_ALIGNED_BASIS
+            or pair["position"] in matched
+            or pair["entry"].get("shape_exclusion")
+        ):
+            continue
+        row = _occurrence(
+            album=album,
+            song_file=song_file,
+            document_sha=document_sha,
+            song=song,
+            song_index=0,
+            position=pair["position"],
+            entry=pair["entry"],
+            pdf=pair["pdf"],
+            pdf_sha=reader.digest(pair["pdf"]),
+            page=pair["page"],
+            box=pair["box"],
+            basis=LEGACY_ALIGNED_BASIS,
+            editable=False,
+        )
+        if crop_key(row) not in claimed:
+            claimed.add(crop_key(row))
+            found.append((pair["shape"], row))
+    return found
+
+
+def scan_document(doc: dict, song_file: Path, pdf_dir: Path, cache_dir: Path) -> tuple[list, bool]:
+    """Review matches for one song file: ``(shape_id, occurrence)`` rows, and completeness.
+
+    Matches the Shapes index would make come first; unique alignments only fill
+    chords those leave without a scan. If alignment fails, the first kind is
+    still returned, marked incomplete.
+    """
+    reader = _SourceReader(pdf_dir, cache_dir)
+    digest, album = file_sha256(song_file), song_file.parent.name
+    matches = [
+        match
+        for song_index in range(len(doc["songs"]))
+        for match in _song_matches(reader, doc, album, song_file, digest, song_index)
+    ]
+    complete = True
+    if len(matches) < sum(len(_eligible(song)[1]) for song in doc["songs"]):
+        try:
+            matches += _aligned_review_matches(reader, doc, album, song_file, digest, matches)
+        except (Exception, SystemExit):  # noqa: BLE001 - alignment is optional evidence
+            complete = False
+    return [(_shape_id(shape), row) for shape, row in matches], complete
+
+
 def build_shape_index(songs_root: Path, pdf_dir: Path, cache_dir: Path) -> dict:
     """Return deterministic diagram groups for the Songsheet QA interface."""
     songs_root, pdf_dir, cache_dir = map(Path, (songs_root, pdf_dir, cache_dir))
@@ -711,63 +859,9 @@ def build_shape_index(songs_root: Path, pdf_dir: Path, cache_dir: Path) -> dict:
             if not isinstance(song, dict):
                 continue
             counts["songs"] += 1
-            items = []
-            for si, bi, ei, entry in _entries(song):
-                if not entry.get("observation_id"):
-                    continue
-                recorded = _recorded_item(reader, doc, entry)
-                if recorded is None:
-                    continue
-                shape, pdf, page_number, box = recorded
-                items.append(
-                    (
-                        shape,
-                        _occurrence(
-                            album=album,
-                            song_file=song_file,
-                            document_sha=document_sha,
-                            song=song,
-                            song_index=song_index,
-                            position=(si, bi, ei),
-                            entry=entry,
-                            pdf=pdf,
-                            pdf_sha=reader.digest(pdf),
-                            page=page_number,
-                            box=box,
-                            basis=RECORDED_BASIS,
-                            editable=shape["editable"],
-                        ),
-                        entry,
-                    )
-                )
-            legacy = (
-                []
-                if doc.get("_meta", {}).get("legacy_scan_order_changed")
-                else _legacy_items(reader, album, song)
-            )
-            for shape, pdf, page_number, box, position, entry in legacy:
-                items.append(
-                    (
-                        shape,
-                        _occurrence(
-                            album=album,
-                            song_file=song_file,
-                            document_sha=document_sha,
-                            song=song,
-                            song_index=song_index,
-                            position=position,
-                            entry=entry,
-                            pdf=pdf,
-                            pdf_sha=reader.digest(pdf),
-                            page=page_number,
-                            box=box,
-                            basis=LEGACY_BASIS,
-                            editable=shape["editable"],
-                        ),
-                        entry,
-                    )
-                )
-            for shape, occurrence, _entry in _rematch_items(reader, song, items):
+            for shape, occurrence in _song_matches(
+                reader, doc, album, song_file, document_sha, song_index
+            ):
                 add(shape, occurrence)
 
     ordered = []

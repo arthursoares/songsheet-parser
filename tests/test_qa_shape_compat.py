@@ -89,3 +89,14 @@ def test_invalid_voicing_is_rejected_before_node(monkeypatch):
     with pytest.raises(ShapeEditError, match="invalid target voicing"):
         compat.check_shape_names(["C"], "x,3,2,0,1", explicit=True)
     assert called is False
+
+
+@pytest.mark.parametrize("use_fallback", [False, True])
+def test_name_without_a_fingering_is_still_checked_strictly(monkeypatch, use_fallback):
+    if use_fallback:
+        monkeypatch.setattr(compat, "_node_results", lambda _names, _voicing: None)
+    for name in ("C", "Cm7/9", "Dm7/A"):
+        compat.check_chord_name(name)
+    for name in ("C???", "Cfoo", "C77/9garbage", "not-a-chord"):
+        with pytest.raises(ShapeEditError, match="invalid target chord"):
+            compat.check_chord_name(name)

@@ -83,6 +83,11 @@ def _target_render_options(params):
     }
 
 
+def _classic_layout(params):
+    """The classic style's layout fields from the query; render_classic validates values."""
+    return {k: params[k] for k in ("font", "spacing", "diagramsize", "margins") if k in params}
+
+
 def _song_meta(path: Path):
     """Status + voicing-audit summary for the sidebar. Never raises.
 
@@ -235,7 +240,7 @@ def _attach(stem: str, ext: str):
 
 
 def _render_html_for_export(target: Path, params):
-    """Build the export HTML for a single song (style=target default, or fork).
+    """Build the export HTML for a single song (style=target default, classic, or fork).
 
     Returns (html_str, None) on success or (None, error_3tuple) on failure.
     """
@@ -243,6 +248,8 @@ def _render_html_for_export(target: Path, params):
         result = render_song_html(
             target, bars_per_line=_bars_per_line(params), diagram_layout=_diagram_layout(params)
         )
+    elif params.get("style") == "classic":
+        result = render_classic_html(target, _classic_layout(params))
     else:
         result = render_target_html(target, **_target_render_options(params))
     # render_*_html return (200, "text/html", bytes); surface any non-200 as error
@@ -257,6 +264,8 @@ def _render_doc_html_for_export(doc, params):
         result = render_song_doc(
             doc, bars_per_line=_bars_per_line(params), diagram_layout=_diagram_layout(params)
         )
+    elif params.get("style") == "classic":
+        result = render_classic_doc(doc, _classic_layout(params))
     else:
         result = render_target_doc(doc, **_target_render_options(params))
     if result[0] != 200:
@@ -317,6 +326,7 @@ def _h_song_post(req, album, file):
                 {
                     "ok": False,
                     "error": f"Resolve the interrupted Shapes batch first. {recovery_error}",
+                    "code": "recovery_pending",
                 },
             )
         if revision is None:
@@ -356,13 +366,15 @@ def _h_chordmark(req, album, file):
 
 
 def _h_render_doc(req):
-    """?style=target|fork&dict=&diagrams=&bars= — render from a POSTed doc.
+    """?style=target|classic|fork&dict=&diagrams=&bars= — render from a POSTed doc.
 
     Live preview of UNSAVED edits: body is the in-memory document. Never writes.
     """
     doc, err = _load_doc(req.body)
     if err is not None:
         return err
+    if req.params.get("style") == "classic":
+        return render_classic_doc(doc, _classic_layout(req.params))
     options = _target_render_options(req.params)
     fork = None
     if req.params.get("style") == "fork":
@@ -424,6 +436,60 @@ def _h_review_doc(req):
     return _json(200, {"ok": True, "doc": reviewed, "review": summary})
 
 
+def _h_review_history(req):
+    """?limit= — recent recoverable batches, newest first. Never writes."""
+    from qa_review import DEFAULT_LIMIT, review_history
+    from qa_shape_routes import _cache_path, recovery_problem
+
+    try:
+        limit = int(req.params.get("limit", DEFAULT_LIMIT))
+    except ValueError:
+        return _json(400, {"error": "Invalid limit."})
+    try:
+        result = review_history(
+            req.root,
+            _cache_path(req.root) / "batches",
+            _SONG_WRITE_LOCK,
+            limit=limit,
+            writable=lambda: not recovery_problem(req.root),
+        )
+    except (OSError, ValueError):
+        return _json(503, {"error": "Review history is unavailable."})
+    return (*_json(200, result), {"Cache-Control": "no-store"})
+
+
+def _review_library(req):
+    from qa_review_queue import Library
+    from qa_shape_routes import _cache_path
+
+    return Library(req.root, PDF_DIR, _cache_path(req.root) / "pages", _PDF_LOCK, READING_PROPOSALS)
+
+
+def _h_review_queue(req):
+    """?album=&file=&status=&cursor=&limit= — chords grouped for review. Never writes."""
+    from qa_review_routes import handle_queue
+
+    return handle_queue(_review_library(req), req.params)
+
+
+def _h_review_group(req, group_id):
+    from qa_review_routes import handle_group
+
+    return handle_group(_review_library(req), req.params, group_id)
+
+
+def _h_review_crop(req):
+    from qa_review_routes import handle_crop
+
+    return handle_crop(_review_library(req), req.params)
+
+
+def _h_review_decisions(req):
+    from qa_review_routes import handle_decisions
+
+    return handle_decisions(_review_library(req), req.params, req.body, _SONG_WRITE_LOCK)
+
+
 def _h_harmony(req, album, file):
     """Harmonic analysis of a saved song."""
     target, err = _existing_song(req.root, album, file)
@@ -470,12 +536,14 @@ def _h_convert(req):
 
 
 def _h_render(req, album, file):
-    """ChordMark HTML rendered via the fork (or style=target)."""
+    """ChordMark HTML rendered via the fork (or style=target|classic)."""
     target, err = _existing_song(req.root, album, file)
     if err is not None:
         return err
     if req.params.get("style") == "target":
         return render_target_html(target, **_target_render_options(req.params))
+    if req.params.get("style") == "classic":
+        return render_classic_html(target, _classic_layout(req.params))
     return render_song_html(
         target, bars_per_line=_bars_per_line(req.params), diagram_layout=_diagram_layout(req.params)
     )
@@ -990,6 +1058,11 @@ _ROUTES = [
     ("POST", "/api/render-doc", _h_render_doc),
     ("POST", "/api/chordmark-doc", _h_chordmark_doc),
     ("POST", "/api/review-doc", _h_review_doc),
+    ("GET", "/api/review/history", _h_review_history),
+    ("GET", "/api/review/queue", _h_review_queue),
+    ("GET", "/api/review/groups/{group_id}", _h_review_group),
+    ("GET", "/api/review/crop", _h_review_crop),
+    ("POST", "/api/review/decisions", _h_review_decisions),
     ("GET", "/api/harmony/{album}/{file}", _h_harmony),
     ("POST", "/api/harmony-doc", _h_harmony_doc),
     ("POST", "/api/convert", _h_convert),
@@ -1124,6 +1197,31 @@ def render_target_html(
     )
 
 
+def render_classic_doc(doc, layout=None):
+    """Render a document dict to the classic songbook HTML (pure Python, no fork).
+
+    layout holds the requested layout fields; none requested means the renderer's defaults.
+    """
+    try:
+        import render_classic
+
+        if not doc.get("songs"):
+            return _html_error("no songs in document")
+        options = {"layout": layout} if layout else {}
+        return 200, "text/html", render_classic.render_song(doc, **options).encode()
+    except Exception as e:  # noqa: BLE001
+        return _html_error(f"classic render failed: {e}")
+
+
+def render_classic_html(song_path: Path, layout=None):
+    """Render a saved song to the classic songbook HTML."""
+    try:
+        doc = json.loads(song_path.read_text())
+    except Exception as e:  # noqa: BLE001
+        return _html_error(f"classic render failed: {e}")
+    return render_classic_doc(doc, layout)
+
+
 def _render_album_songbook_html(album_dir: Path, album: str, params):
     """Render every song JSON in an album into one songbook HTML document.
 
@@ -1212,30 +1310,34 @@ def render_song_doc(doc, bars_per_line=4, *, diagram_layout=None):
     if not node or not render_js.exists():
         return _html_error("node or render_chordmark.js not found")
 
-    def chart_source():
-        sources, rows = [], []
-        for song in doc.get("songs", []):
-            source, song_rows = chordmark_render.render_chart_source(song, bars_per_line)
-            sources.append(source)
-            rows.extend(song_rows)
-        return "\n\n".join(sources), rows
-
-    chart_data = None
     try:
         # Include blank measures in the expected layout so the Fork cannot
         # silently drop them while assembling the chart.
-        bar_counts = [
-            len(bars)
-            for song in doc.get("songs", [])
-            for _, bars in chordmark_render._group_section_bars(
-                song.get("sections", []), bars_per_line
+        # The source carries timing and lyrics only; chart data carries every
+        # name and fingering exactly as written, including "%" and repeats.
+        bar_counts, metadata, sources, chart_data = [], [], [], []
+        for song in doc.get("songs", []):
+            systems = [
+                len(bars)
+                for _, bars in chordmark_render._group_section_bars(
+                    song.get("sections", []), bars_per_line
+                )
+                if bars
+            ]
+            bar_counts.extend(systems)
+            composers = song.get("composers") or []
+            # Only what the chart header prints; notes and provenance stay out.
+            metadata.append(
+                {
+                    "title": song.get("title"),
+                    "composers": [composers] if isinstance(composers, str) else composers,
+                    "key": song.get("key"),
+                    "systems": len(systems),
+                }
             )
-            if bars
-        ]
-        try:
-            chordmark = _build_chordmark_doc(doc, bars_per_line)
-        except chordmark_render.ChordMarkBarError:
-            chordmark, chart_data = chart_source()
+            source, rows = chordmark_render.render_chart_source(song, bars_per_line)
+            sources.append(source)
+            chart_data.extend(rows)
     except chordmark_render.ChordMarkBarError as e:
         return _html_error(str(e), status=422)
     except Exception as e:  # noqa: BLE001
@@ -1244,33 +1346,21 @@ def render_song_doc(doc, bars_per_line=4, *, diagram_layout=None):
     with tempfile.TemporaryDirectory() as tmp:
         cm_path = Path(tmp) / "song.chordmark"
         html_path = Path(tmp) / "song.html"
+        metadata_path = Path(tmp) / "metadata.json"
+        metadata_path.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
         command = [node, str(render_js), str(cm_path), str(html_path)]
+        command.extend(["--metadata", str(metadata_path)])
         if diagram_layout is not None:
             command.extend(["--diagrams", diagram_layout])
         if bar_counts:
             command.extend(["--expected-bars", ",".join(map(str, bar_counts))])
 
-        def render(source, rows):
-            cm_path.write_text(source)
-            html_path.unlink(missing_ok=True)
-            invocation = command.copy()
-            if rows is not None:
-                chart_path = Path(tmp) / "chart.json"
-                chart_path.write_text(json.dumps(rows))
-                invocation.extend(["--chart-data", str(chart_path)])
-            return subprocess.run(
-                invocation,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-
+        chart_path = Path(tmp) / "chart.json"
+        command.extend(["--chart-data", str(chart_path)])
         try:
-            r = render(chordmark, chart_data)
-            if r.returncode == 3 and chart_data is None:
-                r = render(*chart_source())
-        except chordmark_render.ChordMarkBarError as e:
-            return _html_error(str(e), status=422)
+            cm_path.write_text("\n\n".join(sources), encoding="utf-8")
+            chart_path.write_text(json.dumps(chart_data), encoding="utf-8")
+            r = subprocess.run(command, capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
             return _html_error("fork render timed out")
         except (ValueError, OSError) as e:
@@ -1430,7 +1520,7 @@ def _make_server(songs_root: Path, port: int, host: str, allowed_origins=()):
                 and (
                     self.path == "/"
                     or self.path.startswith("/app_")
-                    or self.path.startswith("/qa_shapes.css")
+                    or re.fullmatch(r"/qa_[a-z_]+\.css", self.path.split("?", 1)[0])
                 )
             ):
                 self.send_header("Cache-Control", "no-store")

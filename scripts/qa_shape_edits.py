@@ -29,7 +29,19 @@ class ShapeEditError(ValueError):
     """A requested shape edit is invalid, stale, or unsafe to recover."""
 
 
+class RecoveryRequiredError(ShapeEditError):
+    """A failed batch left songs or its journal unresolved.
+
+    Callers must refuse every later library write, starting before they release
+    the writer lock: another edit could make the saved snapshots unusable.
+    """
+
+
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+MAX_CHORD = 64
+MAX_VOICING = len("24,24,24,24,24,24")
+MAX_REVIEW_BYTES = 64 * 1024 * 1024  # Before and after snapshots of one decision.
+MAX_MANIFEST_BYTES = 256 * 1024 * 1024  # History reads no larger manifest.
 _BATCH_ID = re.compile(r"shape-[0-9a-f]{32}\Z")
 
 
@@ -46,7 +58,8 @@ def _valid_voicing(value) -> bool:
         return False
     parts = value.split(",")
     return len(parts) == 6 and all(
-        part == "x" or part.isascii() and part.isdigit() and int(part) <= 24 for part in parts
+        part == "x" or len(part) <= 2 and part.isascii() and part.isdigit() and int(part) <= 24
+        for part in parts
     )
 
 
@@ -58,7 +71,7 @@ def _valid_chord(value) -> bool:
     return parse_symbol(value) is not None
 
 
-def _safe_target(root: Path, album, file) -> tuple[Path, str, str]:
+def _check_song_name(album, file) -> tuple[str, str]:
     if not isinstance(album, str) or not isinstance(file, str):
         raise ShapeEditError("album and file must be strings")
     if (
@@ -76,6 +89,11 @@ def _safe_target(root: Path, album, file) -> tuple[Path, str, str]:
         or not file.endswith(".json")
     ):
         raise ShapeEditError("unsafe song path")
+    return album, file
+
+
+def _safe_target(root: Path, album, file) -> tuple[Path, str, str]:
+    album, file = _check_song_name(album, file)
     try:
         resolved_root = root.resolve(strict=True)
         unresolved_album = resolved_root / album
@@ -155,11 +173,23 @@ def _verify_occurrence(doc: dict, row: dict, printed_voicing: str | None) -> tup
     return entry, row["song_index"]
 
 
-def _serialized_document(doc: dict) -> bytes:
+def _too_large() -> ShapeEditError:
+    return ShapeEditError("These songs are too large for one change. Select fewer.")
+
+
+def _serialized_document(doc: dict, limit: int) -> bytes:
+    """Encode exactly what ``save_document`` writes, stopping once past ``limit`` bytes."""
     validate_document(doc)
+    payload = bytearray()
     try:
-        value = stamp(dict(doc))
-        return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+        encoder = json.JSONEncoder(ensure_ascii=False, indent=2, allow_nan=False)
+        for chunk in encoder.iterencode(stamp(dict(doc))):
+            payload += chunk.encode("utf-8")
+            if len(payload) > limit:
+                raise _too_large()
+        return bytes(payload)
+    except ShapeEditError:
+        raise
     except (TypeError, ValueError, UnicodeEncodeError) as exc:
         raise ShapeEditError(f"edited document is not serializable: {exc}") from exc
 
@@ -196,6 +226,18 @@ def _set_state(batch_dir: Path, state: str, *, create: bool = False) -> None:
     _write_private(batch_dir / "state.json", _state_payload(state), overwrite=not create)
 
 
+def _recorded_state(batch_dir: Path, state: str) -> bool:
+    """Record ``state``; an error is harmless if the journal already says so."""
+    try:
+        _set_state(batch_dir, state)
+        return True
+    except Exception:  # noqa: BLE001 - judge by what the journal actually says
+        try:
+            return json.loads((batch_dir / "state.json").read_bytes()) == {"state": state}
+        except (OSError, ValueError):
+            return False
+
+
 def _current_digest(path: Path) -> str:
     try:
         return _sha256(path.read_bytes())
@@ -217,8 +259,8 @@ def _guarded_restore(records: list[dict], *, restore: str, expected: str) -> lis
             publish_bytes(path, record[restore], overwrite=True)
             if _current_digest(path) != record[f"{restore}_sha256"]:
                 failures.append(f"{record['album']}/{record['file']}: verification failed")
-        except (OSError, ShapeEditError) as exc:
-            failures.append(f"{record['album']}/{record['file']}: {exc}")
+        except Exception:  # noqa: BLE001 - keep restoring the other songs
+            failures.append(f"{record['album']}/{record['file']}: could not be restored")
     return failures
 
 
@@ -362,13 +404,56 @@ def _shape_batch(
             entry["chord_review"] = {"status": "reviewed", "snapshot": _review_snapshot(entry)}
         songs.add((album, file, song_index))
 
+    return _publish_batch(
+        history,
+        group["id"],
+        "exclude" if exclude else "apply",
+        documents,
+        records_by_path,
+        songs,
+        len(selected_rows),
+        # Relative shapes can span transpositions. A selected absolute edit must
+        # never become a suggested correction for every member of that group.
+        remember_voicing=effective_voicing if not exclude and printed_voicing is not None else None,
+    )
+
+
+def _manifest_payload(manifest: dict) -> bytes:
+    return json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+
+
+def _publish_batch(
+    history: Path,
+    group_id: str,
+    action: str,
+    documents: dict[Path, dict],
+    records_by_path: dict[Path, dict],
+    songs: set[tuple[str, str, int]],
+    entries: int,
+    *,
+    remember_voicing: str | None = None,
+    max_snapshot_bytes: int | None = None,
+) -> dict:
+    """Journal edited documents, then publish them all or restore them all.
+
+    Sizes are enforced on the real snapshots before anything is written, so a
+    published batch always has a manifest that history can read back.
+    """
+    # Base64 takes four bytes for every three.
+    remaining = MAX_MANIFEST_BYTES // 4 * 3
+    if max_snapshot_bytes is not None:
+        remaining = min(remaining, max_snapshot_bytes)
+    remaining -= sum(len(record["before"]) for record in records_by_path.values())
+    if remaining < 0:
+        raise _too_large()
     records = []
     for path in sorted(
         records_by_path,
         key=lambda item: (records_by_path[item]["album"], records_by_path[item]["file"]),
     ):
         record = records_by_path[path]
-        record["after"] = _serialized_document(documents[path])
+        record["after"] = _serialized_document(documents[path], remaining)
+        remaining -= len(record["after"])
         record["after_sha256"] = _sha256(record["after"])
         records.append(record)
 
@@ -376,45 +461,69 @@ def _shape_batch(
     manifest = {
         "version": 1,
         "batch_id": batch_id,
-        "group_id": group["id"],
+        "group_id": group_id,
         "songs": len(songs),
-        "entries": len(selected_rows),
+        "entries": entries,
         "files": [
             {
                 "album": record["album"],
                 "file": record["file"],
                 "before_sha256": record["before_sha256"],
                 "after_sha256": record["after_sha256"],
-                "before_base64": base64.b64encode(record["before"]).decode("ascii"),
-                "after_base64": base64.b64encode(record["after"]).decode("ascii"),
+                "before_base64": "",
+                "after_base64": "",
             }
             for record in records
         ],
     }
+    # Measure the finished manifest before allocating its base64 text.
+    manifest_size = len(_manifest_payload(manifest)) + sum(
+        4 * ((len(record[side]) + 2) // 3) for record in records for side in ("before", "after")
+    )
+    if manifest_size > MAX_MANIFEST_BYTES:
+        raise _too_large()
+    for saved, record in zip(manifest["files"], records, strict=True):
+        for side in ("before", "after"):
+            saved[f"{side}_base64"] = base64.b64encode(record[side]).decode("ascii")
+    created_order = time.time_ns()
+    # Small enough to list history without opening the snapshots.
+    summary = {"version": 1, "action": action, "created_order": created_order}
     shape = {
         "version": 1,
-        "group_id": group["id"],
-        "voicing": effective_voicing,
-        "created_order": time.time_ns(),
+        "group_id": group_id,
+        "voicing": remember_voicing,
+        "created_order": created_order,
     }
 
     _private_dir(history)
     batch_dir = history / batch_id
     try:
         batch_dir.mkdir(mode=0o700)
+    except OSError as exc:
+        # Not ours: an existing directory is another batch's history.
+        raise ShapeEditError(f"could not prepare batch history: {exc}") from exc
+    try:
         _write_private(
             batch_dir / "manifest.json",
-            json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"),
+            _manifest_payload(manifest),
         )
-        # Relative shapes can span transpositions. A selected absolute edit must
-        # never become a suggested correction for every member of that group.
-        if not exclude and printed_voicing is not None:
+        _write_private(batch_dir / "batch.json", json.dumps(summary, indent=2).encode("utf-8"))
+        if remember_voicing is not None:
             _write_private(
                 batch_dir / "shape.json",
                 json.dumps(shape, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"),
             )
         _set_state(batch_dir, "prepared", create=True)
-    except (OSError, ValueError) as exc:
+    except Exception as exc:
+        # The marker may exist even though writing it reported an error. No song
+        # was touched, so remove it rather than leave an interrupted batch.
+        try:
+            (batch_dir / "state.json").unlink(missing_ok=True)
+        except OSError:
+            raise RecoveryRequiredError(
+                "A change stopped before any song was written, but its unfinished history "
+                "record could not be removed. Saving is paused until it is recovered."
+            ) from exc
         raise ShapeEditError(f"could not prepare batch history: {exc}") from exc
 
     written = []
@@ -431,16 +540,175 @@ def _shape_batch(
                     f"song write did not match prepared batch: {record['album']}/{record['file']}"
                 )
         _set_state(batch_dir, "applied")
-    except (OSError, ValueError) as exc:
+    except Exception as exc:
         failures = _guarded_restore(written, restore="before", expected="after")
-        try:
-            _set_state(batch_dir, "rollback_failed" if failures else "rolled_back")
-        except (OSError, ValueError):
-            failures.append("could not record rollback state")
-        suffix = f"; rollback problems: {'; '.join(failures)}" if failures else ""
-        raise ShapeEditError(f"shape batch was not applied: {exc}{suffix}") from exc
+        recorded = _recorded_state(batch_dir, "rollback_failed" if failures else "rolled_back")
+        if failures:
+            raise RecoveryRequiredError(
+                "A change failed while saving and could not be fully reversed. Some songs may "
+                f"still contain it: {'; '.join(failures)}. Saving is paused until this is recovered."
+            ) from exc
+        if not recorded:
+            raise RecoveryRequiredError(
+                "A change failed while saving. Its edits were reversed in every song, but that "
+                "could not be recorded. Saving is paused until this is recovered."
+            ) from exc
+        raise ShapeEditError(f"shape batch was not applied: {exc}") from exc
 
-    return _result(batch_id, records, songs, len(selected_rows))
+    return _result(batch_id, records, songs, entries)
+
+
+class StaleSelectionError(ShapeEditError):
+    """Selected entries were read from song revisions that are no longer saved."""
+
+    def __init__(self, files: list[tuple[str, str]]):
+        super().__init__("Some of these songs changed. Reload before saving a decision.")
+        self.files = files
+
+
+REVIEW_DECISIONS = {
+    "confirm": "reviewed",
+    "correct": "reviewed",
+    "defer": "deferred",
+    "reopen": None,
+}
+
+
+def review_status(entry: dict) -> str:
+    """Current decision for one entry; a decision about other values is open."""
+    review = entry.get("chord_review")
+    if review and review["snapshot"] == _review_snapshot(entry):
+        return review["status"]
+    return "open"
+
+
+def apply_review_decision(
+    root: Path,
+    history: Path,
+    group_id: str,
+    rows: list[dict],
+    decision: str,
+    *,
+    chord: str | None = None,
+    voicing: str | None = None,
+) -> dict:
+    """Record one explicit decision on server-built rows as a recoverable batch.
+
+    Entries that already carry exactly this decision are left alone and counted
+    as ``unchanged``. Printed readings and extraction evidence never change.
+    """
+    root, history = Path(root), Path(history)
+    if decision not in REVIEW_DECISIONS or not rows:
+        raise ShapeEditError("invalid review decision")
+    if decision == "correct":
+        if chord is None and voicing is None:
+            raise ShapeEditError("enter a corrected name or fingering")
+        if chord is not None and (len(chord) > MAX_CHORD or not _valid_chord(chord)):
+            raise ShapeEditError("invalid target chord")
+        if voicing is not None and not _valid_voicing(voicing):
+            raise ShapeEditError("invalid target voicing")
+    elif chord is not None or voicing is not None:
+        raise ShapeEditError("only a correction can change a name or fingering")
+
+    expected, stale = {}, []
+    for row in rows:
+        key = _check_song_name(row["album"], row["file"])
+        if expected.setdefault(key, row["document_sha256"]) != row["document_sha256"]:
+            raise ShapeEditError("occurrences disagree about the document revision")
+    targets, documents, records, size = {}, {}, {}, 0
+    for key in sorted(expected):
+        try:
+            targets[key] = _safe_target(root, *key)[0]
+            size += targets[key].stat().st_size
+        except (OSError, ShapeEditError):
+            stale.append(key)
+    if size > MAX_REVIEW_BYTES:  # Before reading any of them.
+        raise _too_large()
+    remaining = MAX_REVIEW_BYTES
+    for key, path in targets.items():
+        try:
+            with path.open("rb") as stream:
+                before = stream.read(remaining + 1)
+        except OSError:
+            stale.append(key)
+            continue
+        remaining -= len(before)
+        if remaining < 0:
+            raise _too_large()
+        if _sha256(before) != expected[key]:
+            stale.append(key)
+            continue
+        documents[key] = (path, before)
+        records[path] = {
+            "path": path,
+            "album": key[0],
+            "file": key[1],
+            "before": before,
+            "before_sha256": expected[key],
+        }
+    if stale:
+        raise StaleSelectionError(sorted(stale))
+
+    loaded = {}
+    for key, (path, before) in documents.items():
+        try:
+            doc = json.loads(before)
+            validate_document(doc)
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ShapeEditError(f"invalid song document: {key[0]}/{key[1]}") from exc
+        loaded[key] = (path, doc)
+
+    touched, songs, entries, seen = {}, set(), 0, set()
+    for row in rows:
+        key = (row["album"], row["file"])
+        path, doc = loaded[key]
+        coordinate = (key, row["song_index"], row["si"], row["bi"], row["ei"])
+        if coordinate in seen:
+            raise ShapeEditError("multiple selected IDs identify the same occurrence")
+        seen.add(coordinate)
+        _song, entry = _entry_at(doc, row)
+        if (entry["chord"], entry.get("voicing"), entry.get("voicing_printed")) != (
+            row["chord"],
+            row["voicing"],
+            row["printed"],
+        ):
+            raise ShapeEditError("occurrence no longer matches its review group")
+        if decision == "correct":
+            if entry["chord"] == (chord or entry["chord"]) and entry.get("voicing") == (
+                voicing or entry.get("voicing")
+            ):
+                raise ShapeEditError("the correction does not change the selected entries")
+            if chord is not None:
+                entry["chord"] = chord
+            if voicing is not None:
+                entry["voicing"] = voicing
+        status = REVIEW_DECISIONS[decision]
+        if status is None:
+            if entry.pop("chord_review", None) is None:
+                continue
+        elif decision != "correct" and review_status(entry) == status:
+            # Never applies to corrections: the new values can match an old
+            # snapshot, and the changed entry must still be saved.
+            continue
+        else:
+            entry["chord_review"] = {"status": status, "snapshot": _review_snapshot(entry)}
+        touched[path] = doc
+        songs.add((*key, row["song_index"]))
+        entries += 1
+    if not touched:
+        raise ShapeEditError("The selected entries already have this decision.")
+
+    result = _publish_batch(
+        history,
+        group_id,
+        decision,
+        touched,
+        {path: records[path] for path in touched},
+        songs,
+        entries,
+        max_snapshot_bytes=MAX_REVIEW_BYTES,
+    )
+    return {**result, "unchanged": len(rows) - entries}
 
 
 def latest_shape_corrections(history: Path) -> dict[str, str]:
@@ -504,6 +772,53 @@ def latest_shape_corrections(history: Path) -> dict[str, str]:
     return {group_id: saved[2] for group_id, saved in newest.items()}
 
 
+def _check_manifest(manifest, batch_id: str) -> None:
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("version") != 1
+        or manifest.get("batch_id") != batch_id
+        or not isinstance(manifest.get("files"), list)
+        or not manifest["files"]
+    ):
+        raise ShapeEditError("batch history is malformed")
+    songs, entries = manifest.get("songs"), manifest.get("entries")
+    if type(songs) is not int or songs < 0 or type(entries) is not int or entries < 1:
+        raise ShapeEditError("batch history counters are malformed")
+
+
+def _decode_snapshot(saved: dict) -> dict:
+    """Decode one file's before/after snapshots, refusing anything undo would."""
+    try:
+        before = base64.b64decode(saved["before_base64"], validate=True)
+        after = base64.b64decode(saved["after_base64"], validate=True)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ShapeEditError("batch content snapshot is malformed") from exc
+    before_digest, after_digest = saved.get("before_sha256"), saved.get("after_sha256")
+    if (
+        not _valid_digest(before_digest)
+        or not _valid_digest(after_digest)
+        or _sha256(before) != before_digest
+        or _sha256(after) != after_digest
+    ):
+        raise ShapeEditError("batch content snapshot digest mismatch")
+    try:
+        before_doc = json.loads(before)
+        after_doc = json.loads(after)
+        validate_document(before_doc)
+        validate_document(after_doc)
+        preserve_evidence(after_doc, before_doc)
+    except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ShapeEditError("batch content snapshot is not a valid document") from exc
+    return {
+        "before": before,
+        "after": after,
+        "before_sha256": before_digest,
+        "after_sha256": after_digest,
+        "before_doc": before_doc,
+        "after_doc": after_doc,
+    }
+
+
 def _read_batch(
     root: Path, history: Path, batch_id: str, *, required_state: str | None = None
 ) -> tuple[Path, str, dict, list[dict]]:
@@ -533,17 +848,7 @@ def _read_batch(
     state_name = state["state"]
     if required_state is not None and state_name != required_state:
         raise ShapeEditError(f"batch is not currently {required_state}")
-    if (
-        not isinstance(manifest, dict)
-        or manifest.get("version") != 1
-        or manifest.get("batch_id") != batch_id
-        or not isinstance(manifest.get("files"), list)
-        or not manifest["files"]
-    ):
-        raise ShapeEditError("batch history is malformed")
-    songs, entries = manifest.get("songs"), manifest.get("entries")
-    if type(songs) is not int or songs < 0 or type(entries) is not int or entries < 1:
-        raise ShapeEditError("batch history counters are malformed")
+    _check_manifest(manifest, batch_id)
 
     records = []
     seen = set()
@@ -554,38 +859,9 @@ def _read_batch(
         if path in seen:
             raise ShapeEditError("batch history contains a duplicate file")
         seen.add(path)
-        try:
-            before = base64.b64decode(saved["before_base64"], validate=True)
-            after = base64.b64decode(saved["after_base64"], validate=True)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ShapeEditError("batch content snapshot is malformed") from exc
-        before_digest, after_digest = saved.get("before_sha256"), saved.get("after_sha256")
-        if (
-            not _valid_digest(before_digest)
-            or not _valid_digest(after_digest)
-            or _sha256(before) != before_digest
-            or _sha256(after) != after_digest
-        ):
-            raise ShapeEditError("batch content snapshot digest mismatch")
-        try:
-            before_doc = json.loads(before)
-            after_doc = json.loads(after)
-            validate_document(before_doc)
-            validate_document(after_doc)
-            preserve_evidence(after_doc, before_doc)
-        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
-            raise ShapeEditError("batch content snapshot is not a valid document") from exc
-        records.append(
-            {
-                "path": path,
-                "album": album,
-                "file": file,
-                "before": before,
-                "after": after,
-                "before_sha256": before_digest,
-                "after_sha256": after_digest,
-            }
-        )
+        snapshot = _decode_snapshot(saved)
+        del snapshot["before_doc"], snapshot["after_doc"]
+        records.append({"path": path, "album": album, "file": file, **snapshot})
     return batch_dir, state_name, manifest, records
 
 
@@ -616,14 +892,21 @@ def undo_shape_batch(root: Path, history: Path, batch_id: str) -> dict:
                     f"undo write did not match history: {record['album']}/{record['file']}"
                 )
         _set_state(batch_dir, "undone")
-    except (OSError, ValueError) as exc:
+    except Exception as exc:
         failures = _guarded_restore(reverted, restore="after", expected="before")
-        try:
-            _set_state(batch_dir, "undo_rollback_failed" if failures else "applied")
-        except (OSError, ValueError):
-            failures.append("could not record undo rollback state")
-        suffix = f"; rollback problems: {'; '.join(failures)}" if failures else ""
-        raise ShapeEditError(f"shape batch was not undone: {exc}{suffix}") from exc
+        recorded = _recorded_state(batch_dir, "undo_rollback_failed" if failures else "applied")
+        if failures:
+            raise RecoveryRequiredError(
+                "An undo failed part-way and could not be fully reversed. Some songs may already "
+                f"be undone while others are not: {'; '.join(failures)}. "
+                "Saving is paused until this is recovered."
+            ) from exc
+        if not recorded:
+            raise RecoveryRequiredError(
+                "An undo failed. Its songs still contain the change, but that could not be "
+                "recorded. Saving is paused until this is recovered."
+            ) from exc
+        raise ShapeEditError(f"shape batch was not undone: {exc}") from exc
 
     return {
         "ok": True,

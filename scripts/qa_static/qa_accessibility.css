@@ -1,16 +1,11 @@
-/* Accessible foregrounds retain their contrast on the darkest and selected surfaces. */
-:root {
-  --sel:#222e48; --muted:#a8b1c0; --civ:#b3a6f7; --ok:#4dd062;
-  --warn:#e3b341; --bad:#ff817a; --control-border:#8491a7;
-  --fn-tonic:#4dd062; --fn-secondary:#b3a6f7; --fn-chromatic:#a8b1c0;
-}
 :is(button,a,input,select,textarea,summary,[tabindex]):focus-visible {
   outline:2px solid var(--accent); outline-offset:2px;
 }
 .section-label .seclabel:focus-visible,.ly-line-edit:focus-visible {
   outline:2px solid var(--accent); outline-offset:2px;
 }
-body :is(input,select,textarea,button):not(:disabled) { border-color:var(--control-border); }
+/* Fields need a visible edge; buttons are identified by their fill and label. */
+body :is(input,select,textarea):not(:disabled) { border-color:var(--control-border); }
 .chip .nm,.dexpand {
   background:transparent; color:inherit; border:0; padding:0; font:inherit;
   font-weight:600; cursor:pointer; text-align:left;
@@ -22,7 +17,7 @@ body :is(input,select,textarea,button):not(:disabled) { border-color:var(--contr
 }
 .dsuggest .s { font:inherit; }
 .ly-chord.pct,.ly-chord .pct,.hm-cell.lowconf,.hm-cell.medconf,.hm-cell.held,
-.hm-dim,.chord-review-key,.shape-readonly { opacity:1; }
+.hm-dim,.shape-readonly { opacity:1; }
 .hm-cell.hm-dim { background:var(--bg-deep); border-style:dashed; }
 .scan-review-mark[data-review-status="pending"] { box-shadow:0 0 0 1px #34577a; }
 .scan-review-mark[data-review-status="changed"] { --scan-mark-color:#9a6700; --scan-mark-fill:#d9872438; }

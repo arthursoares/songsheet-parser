@@ -95,7 +95,28 @@ function chordReviewFlag(coords, entry = chordAt(coords)) {
   return flagReason(entry);
 }
 
+// What the panel last displayed. A decision must be about this exact chord.
+let shownChordReview = null;
+
+function chordReviewIsShown(selection) {
+  if (!selection || !shownChordReview || shownChordReview.doc !== state.doc ||
+      compareChordCoords(shownChordReview.coord, selection) !== 0) return false;
+  const entry = chordAt(selection);
+  const snapshot = chordReviewSnapshot(entry);
+  return shownChordReview.entry === entry &&
+    Object.keys(snapshot).every((key) => shownChordReview.snapshot[key] === snapshot[key]);
+}
+
+// Show the current chord instead of deciding on one the reviewer has not seen.
+function confirmChordReviewShown(selection) {
+  if (chordReviewIsShown(selection)) return true;
+  renderChordReview(true);
+  if (selection) $("chordReviewMessage").textContent = "The view was out of date. Check this chord, then decide.";
+  return false;
+}
+
 function renderChordReview(focus = false) {
+  shownChordReview = null;
   const coords = chordReviewCoords();
   updateChordReviewEntryPoint();
   const selection = coords[chordReview.index];
@@ -136,25 +157,20 @@ function renderChordReview(focus = false) {
   const voicing = entry.voicing ? parseVoicing(entry.voicing) : [];
   renderChordSuggestions($("chordReviewSuggestions"), voicing, (name) => {
     if (!window.ChordNaming.validateName(name).valid) return;
-    if ($("editor").classList.contains("editor-inline")) {
-      $("edName").value = name;
-      $("edName").dispatchEvent(new Event("input"));
-      return;
+    // Leave focus where it is: a repeated Enter must not reach Apply & review.
+    if (!$("editor").classList.contains("editor-inline")) {
+      openEditor(selection.si, selection.bi, selection.ei, false, false);
     }
-    if (entry.chord === name && chordReviewStatus(entry) === "reviewed") return;
-    pushUndo();
-    entry.chord = name;
-    setChordReviewStatus(entry, "reviewed");
-    markDirty();
-    renderBars();
-    syncChordChip(selection, true);
-    $("chordReviewMessage").textContent = "Chord name applied and chord reviewed.";
+    if (fillActiveChordName(name)) {
+      $("chordReviewMessage").textContent = `Filled in ${name}. Apply it, or mark the chord reviewed, to keep it.`;
+    }
   });
   $("chordReviewProposed").textContent = entry.voicing_printed || "";
   $("chordReviewAccept").disabled = !entry.voicing_printed || (entry.voicing || "") === entry.voicing_printed;
   $("chordReviewPrev").disabled = chordReview.index === 0;
   $("chordReviewNext").disabled = chordReview.index === coords.length - 1;
   syncChordReviewCrop(selection, entry);
+  shownChordReview = { doc: state.doc, coord: selection, entry, snapshot: chordReviewSnapshot(entry) };
 }
 
 function syncChordReviewCrop(selection = activeChordSelection(), entry) {
@@ -210,7 +226,7 @@ function moveChordReview(direction, flagged = false) {
 function decideChordReview(action, advance = true) {
   const coords = chordReviewCoords();
   const selection = coords[chordReview.index];
-  if (!selection) return;
+  if (!confirmChordReviewShown(selection)) return;
   const entry = chordAt(selection);
   if (action === "accept" && (!entry.voicing_printed || (entry.voicing || "") === entry.voicing_printed)) {
     $("chordReviewMessage").textContent = !entry.voicing_printed
@@ -219,7 +235,7 @@ function decideChordReview(action, advance = true) {
     return;
   }
   if ($("editor").classList.contains("editor-inline")) {
-    if (action === "keep" && chordEditorHasDraft()) return submitActiveChord({ advance });
+    if (action === "keep" && chordEditorHasDraft()) return submitActiveChord({ advance, review: true });
     if (!confirmChordDraftDiscard(() => {
       const current = activeChordSelection();
       if (state.activeView === "chordReview" && current && chordAt(current) === entry) {
@@ -250,14 +266,20 @@ function decideChordReview(action, advance = true) {
 
 function toggleChordReview() {
   if (state.activeView === "chordReview") { showView("bars"); return; }
+  enterChordReview();
+}
+
+// Also the continuation after a draft dialog, so resuming always draws the chord.
+function enterChordReview() {
   if (!state.doc) return;
-  if (!confirmChordDraftDiscard(toggleChordReview)) return;
+  if (!confirmChordDraftDiscard(enterChordReview)) return;
   const previous = state.sel;
+  if (showView("chordReview", enterChordReview) === false) return;
   closeChordEditor();
   $("chordReviewMessage").textContent = "";
-  if (showView("chordReview") === false) return;
-  if (previous && chordAt(previous).chord !== "%") selectChordReviewEntry(previous);
-  else renderChordReview(true);
+  const index = previous ? chordReviewCoords().findIndex((coord) => compareChordCoords(coord, previous) === 0) : -1;
+  if (index >= 0) chordReview.index = index;
+  renderChordReview(true);
 }
 
 function editChordInReview() {
@@ -272,11 +294,13 @@ function editChordInReview() {
 }
 
 async function finishChordReview() {
+  if (!confirmChordReviewShown(chordReviewCoords()[chordReview.index])) return;
   const button = $("chordReviewDone");
   const doc = state.doc;
   button.disabled = true;
   try {
-    if ($("editor").classList.contains("editor-inline") && chordEditorHasDraft() && !submitActiveChord()) return;
+    if ($("editor").classList.contains("editor-inline") && chordEditorHasDraft() &&
+        !submitActiveChord({ review: false })) return;
     if (doc.document?.status !== "done") {
       pushUndo();
       doc.document ??= {};

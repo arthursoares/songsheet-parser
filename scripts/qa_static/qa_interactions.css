@@ -1,4 +1,10 @@
-.qa-toast {position:fixed;right:20px;bottom:20px;z-index:30;display:flex;align-items:center;gap:12px;max-width:min(520px,calc(100vw - 60px));padding:12px 16px;background:var(--panel-2);color:var(--text);border:1px solid var(--border-2);border-radius:10px;box-shadow:0 8px 30px #0008}
+/* Sits over the scan column, clear of the editor's Apply row (right) and the song note (left). */
+.qa-toast {position:fixed;left:250px;bottom:20px;z-index:30;pointer-events:none;display:flex;align-items:center;gap:12px;max-width:min(420px,calc(100vw - 270px));padding:12px 16px;background:var(--panel-2);color:var(--text);border:1px solid var(--border-2);border-radius:10px;box-shadow:0 8px 30px #0008}
+.qa-toast[hidden] {display:none}
+.qa-toast button {pointer-events:auto}
+@media (max-width:700px) {.qa-toast {left:12px;max-width:calc(100vw - 24px)}}
+.dict-draft-conflict {border:1px solid var(--warn);border-radius:8px;padding:10px;margin-bottom:8px}
+.dict-draft-conflict code {user-select:all}
 .qa-toast button,.unsaved-dialog button {cursor:pointer;background:var(--field);color:var(--text);border:1px solid var(--border-2);border-radius:6px;padding:6px 10px}
 .unsaved-dialog {width:min(460px,calc(100vw - 64px));background:var(--panel);color:var(--text);border:1px solid var(--border-2);border-radius:12px;padding:24px}
 .unsaved-dialog::backdrop {background:#0009}

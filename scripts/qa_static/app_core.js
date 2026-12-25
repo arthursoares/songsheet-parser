@@ -23,6 +23,8 @@ function markDirty() {
   state.dirty = true;
   state.editVersion = (state.editVersion || 0) + 1;
   $("saveBtn")?.classList?.toggle("dirty", true);
+  syncHistoryButtons();
+  if (typeof clearSavedNotice === "function") clearSavedNotice();
   if (typeof ReviewUI === "object") ReviewUI.documentChanged?.();
   const status = $("saveStatus");
   if (status) {
@@ -32,7 +34,10 @@ function markDirty() {
 }
 
 function syncUndoRedoDirty() {
-  if (typeof state.savedSnapshot === "string" && JSON.stringify(state.doc) === state.savedSnapshot) {
+  // While a save is in flight the disk is about to hold the submitted document,
+  // so matching the previous snapshot does not mean clean. saveOnce reconciles.
+  const saving = typeof savePromise !== "undefined" && savePromise;
+  if (!saving && typeof state.savedSnapshot === "string" && JSON.stringify(state.doc) === state.savedSnapshot) {
     state.dirty = false;
     $("saveBtn")?.classList?.toggle("dirty", false);
     state.editVersion = (state.editVersion || 0) + 1;
@@ -52,11 +57,38 @@ function syncUndoRedoDirty() {
 // mutation (before the change is applied), so undo() restores the pre-edit state.
 let undoStack = [];
 let redoStack = [];
+// The stacks outlive a save. These tell unsaved song edits apart from saved ones,
+// for the review queue, where the same keys also undo saved decisions.
+// Undo and redo swap in new snapshots, so each edit keeps one identity (its step).
+const stepIds = new WeakMap();
+let savedSteps = new Set();       // steps already contained in the last saved document
+let unsavedRedo = new WeakSet();  // redo entries made by undoing an unsaved edit
+
+const lastOf = (stack) => stack[stack.length - 1] || null;
+const stepOf = (entry) => stepIds.get(entry) || entry;
+const undoSteps = () => new Set(undoStack.map(stepOf));
+
+function hasUnsavedUndo() {
+  return Boolean(state.doc && state.dirty && undoStack.length && !savedSteps.has(stepOf(lastOf(undoStack))));
+}
+function hasUnsavedRedo() {
+  return Boolean(state.doc && redoStack.length && unsavedRedo.has(lastOf(redoStack)));
+}
+// Call when the queue opens: a redo left over from Chart would change it unseen.
+function forgetUnsavedRedo() {
+  unsavedRedo = new WeakSet();
+  syncHistoryButtons();
+}
 
 function syncHistoryButtons() {
+  const queue = state.activeView === "queue";
+  const canUndo = queue ? hasUnsavedUndo() : Boolean(state.doc && undoStack.length);
+  const canRedo = queue ? hasUnsavedRedo() : Boolean(state.doc && redoStack.length);
   const undoButton = $("undoBtn"), redoButton = $("redoBtn");
-  if (undoButton) undoButton.disabled = !state.doc || !undoStack.length;
-  if (redoButton) redoButton.disabled = !state.doc || !redoStack.length;
+  if (undoButton) undoButton.disabled = !canUndo;
+  if (redoButton) redoButton.disabled = !canRedo;
+  const body = typeof document === "undefined" ? null : document.body;
+  if (body?.dataset) body.dataset.songHistory = canUndo || canRedo ? "yes" : "no";
 }
 
 function snapshot() {
@@ -69,6 +101,7 @@ function snapshot() {
 // Cap the stack so very long sessions don't grow unbounded.
 function pushUndo() {
   if (!state.doc) return;
+  if (!state.dirty) savedSteps = undoSteps();
   undoStack.push(snapshot());
   if (undoStack.length > 100) undoStack.shift();
   redoStack = [];
@@ -113,22 +146,64 @@ function rerenderAll() {
   }
 }
 
+// Undo/redo replace state.doc, which drops chord and lyric values typed but not
+// yet applied: the editor is rebuilt and lyric drafts belong to the old document.
+// Applying is itself a new change (it would be the next thing undone, and it
+// clears redo), so choosing it keeps the edits and skips the step.
+// Dictionary drafts need no prompt: renderDict carries them across the rebuild.
+function confirmHistoryStep(name, step) {
+  const chordDraft = typeof chordEditorHasDraft === "function" && chordEditorHasDraft();
+  const lyricDraft = typeof hasLyricDrafts === "function" && hasLyricDrafts();
+  if (!chordDraft && !lyricDraft) return true;
+  if (typeof guardUnsavedChanges !== "function") {
+    return (!chordDraft || confirmChordDraftDiscard(step)) && (!lyricDraft || confirmLyricDraftDiscard(step));
+  }
+  const refreshLyrics = () => { if (state.activeView === "lyrics") renderLyrics(); };
+  const edits = [chordDraft && "chord", lyricDraft && "lyric"].filter(Boolean).join(" and ");
+  const version = state.editVersion;
+  return guardUnsavedChanges({
+    message: `${name} would discard the ${edits} edits you haven’t applied. ` +
+      `Apply them and skip the ${name.toLowerCase()}, or discard them and continue?`,
+    applyLabel: `Apply, skip ${name.toLowerCase()}`,
+    apply: () => {
+      if (lyricDraft && (!flushBlurCommittedInputs() || hasLyricDrafts())) return false;
+      if (chordDraft && !submitActiveChord({ allowHidden: true, review: false })) return false;
+      refreshLyrics();
+      return true;
+    },
+    discard: () => {
+      if (lyricDraft) discardLyricDrafts();
+      if (chordDraft) refreshOpenChordEditor();
+      refreshLyrics();
+    },
+    // Anything applied here, even if a second draft then failed, is now the
+    // newest change; running the step would take it straight back.
+    resume: () => { if (state.editVersion === version) step(); },
+  });
+}
+
 function undo() {
-  if (!state.doc || !undoStack.length) return;
-  redoStack.push(snapshot());
+  if (!state.doc || !undoStack.length || !confirmHistoryStep("Undo", undo)) return;
+  const undone = snapshot();
+  if (hasUnsavedUndo()) unsavedRedo.add(undone);
+  stepIds.set(undone, stepOf(lastOf(undoStack)));
+  redoStack.push(undone);
   state.doc = undoStack.pop();
-  syncHistoryButtons();
   syncUndoRedoDirty();
+  syncHistoryButtons();
   rerenderAll();
   if (typeof showToast === "function") showToast("Undo complete");
 }
 
 function redo() {
-  if (!state.doc || !redoStack.length) return;
-  undoStack.push(snapshot());
+  if (!state.doc || !redoStack.length || !confirmHistoryStep("Redo", redo)) return;
+  if (!state.dirty) savedSteps = undoSteps();
+  const previous = snapshot();
+  stepIds.set(previous, stepOf(lastOf(redoStack)));
+  undoStack.push(previous);
   state.doc = redoStack.pop();
-  syncHistoryButtons();
   syncUndoRedoDirty();
+  syncHistoryButtons();
   rerenderAll();
   if (typeof showToast === "function") showToast("Redo complete");
 }
@@ -139,6 +214,9 @@ async function api(path, opts) {
   const revision = r.headers?.get("X-Songsheet-Revision");
   if (revision && data && typeof data === "object") {
     data[Symbol.for("songsheetRevision")] = revision;
+  }
+  if (r.ok === false && data && typeof data === "object") {
+    data[Symbol.for("songsheetStatus")] = r.status;
   }
   return data;
 }
