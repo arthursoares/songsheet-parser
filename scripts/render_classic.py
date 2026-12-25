@@ -2,8 +2,8 @@
 """Render a songsheet document in the manner of a classic printed Brazilian songbook.
 
 One house style: a hairline rule, a heavy slab title, balanced rows of guitar
-diagrams, then chords and lyrics set as continuous full-width text. Bar lines are
-deliberately not drawn; bar order is kept, and every chord carries ``data-bar``.
+diagrams, then chords and lyrics set as continuous full-width text. Every bar sits
+between ``/`` dividers, ``%`` repeats a bar, and every chord carries ``data-bar``.
 Four bounded percentages (see ``LAYOUT_LIMITS``) adjust its size and spacing.
 
 Pure functions: document dict -> HTML string. No file or network I/O.
@@ -68,25 +68,48 @@ h1 { margin: 1.05em 0 0; text-align: center; text-wrap: balance; overflow-wrap: 
 .music { margin: calc(1.5em / var(--font)) 0 0; font-size: calc(1em * var(--font)); }
 .label { margin: calc(1.1em * var(--spacing)) 0 calc(.4em * var(--spacing)); font-size: .86em; font-weight: 400; font-style: italic;
   line-height: 1.3; break-after: avoid; overflow-wrap: anywhere; }
-.flow { margin: 0; text-align: left; orphans: 2; widows: 2; }
-/* A word may carry several chords. It moves to the next line whole, and only
-   breaks inside when it is wider than the page itself. The gap below each line
+.flow { --slash: 1.15em; margin: 0; padding-left: var(--slash); text-align: left;
+  orphans: 2; widows: 2; }
+/* Dividers live in the chord line only, so lyrics run on beneath them and every chord
+   stays directly above its syllable. Each bar has a divider at both ends and overlaps the bar before it by exactly one
+   divider. Neighbours therefore share a single slash, while a row break leaves one
+   at the end of the row and one at the start of the next. A bar moves to the next
+   row whole, and only breaks inside when it is wider than the page itself. */
+.bar { display: inline-block; max-width: calc(100% + var(--slash));
+  margin-left: calc(-1 * var(--slash)); vertical-align: top; }
+/* Holds a divider to the chord beside it, so neither is ever left alone. */
+.hold { display: inline-flex; align-items: flex-start; max-width: 100%; vertical-align: top; }
+.hold > .unit { min-width: 0; }
+.slash { flex: none; width: var(--slash); }
+.lane { display: flex; }
+.lane > .ch { min-width: 0; }
+.lane > .slash { margin-left: auto; }
+.slash > .ch { display: block; padding: 0; text-align: center; font-style: italic; }
+/* White paper behind the twin hides the slash it lands on, so none prints twice as bold. */
+.slash.again > .ch { background: #fff; -webkit-print-color-adjust: exact;
+  print-color-adjust: exact; }
+.slash.again > .ch::before { content: "/"; content: "/" / ""; }
+/* A word may carry several chords and stays in one piece where it can. The gap below each line
    changes by a share of the text size, so it is noticeable but never closes up. */
 .word { display: inline-block; max-width: 100%; vertical-align: top; }
 .unit { display: inline-flex; flex-direction: column; max-width: 100%; vertical-align: top;
   margin-bottom: calc(.34em + .8em * (var(--spacing) - 1)); break-inside: avoid; }
 .ch { min-height: 1.14em; padding-right: .42em; font-weight: 700; font-size: 1.02em;
   line-height: 1.14; overflow-wrap: anywhere; }
-.ch.repeat { font-style: italic; }
 .ch.solo { padding-right: .8em; }
-.ch:empty { padding: 0; }
+.ch:empty, .ch.last { padding-right: 0; }
+/* Gives an empty slot the same line box as a chord, keeping the lyrics level. */
+.ch:empty::before { content: "\\200B"; }
 .ch sup, .shape sup { font-size: .72em; line-height: 0; vertical-align: .32em; }
 .ly { display: flex; min-height: 1.16em; line-height: 1.16; }
 .ly > span { min-width: 0; overflow-wrap: anywhere; }
-/* When a chord is wider than its syllable, a hyphen bridges the gap. It wraps out
-   of sight when there is no gap to fill. */
-.join::after { content: "\\200B-"; flex: 1 1 0; width: 0; min-width: 0; height: 1.16em;
-  overflow: hidden; text-align: center; }
+.end > .ly:not(.join) { padding-right: .27em; }
+/* A sung word held across chords: one thin line from the end of a syllable to the
+   start of the next, through any chords or dividers between them. */
+.join::after { content: ""; flex: 1 1 0; height: 0; margin-top: .68em;
+  border-top: max(.055em, .7px) solid #000; }
+/* Always leave a little of it at a divider, where the word may continue on a new row. */
+.end > .join::after { min-width: .5em; }
 .instrumental .ly { display: none; }
 .instrumental .unit { margin-bottom: calc(.55em + .8em * (var(--spacing) - 1)); }
 .blank { width: 2.2em; }
@@ -271,26 +294,36 @@ def _voicing_attr(frets):
     return ",".join("x" if f is None else str(f) for f in frets)
 
 
-def _chord_html(entry, number, by_name, solo):
+def _chord_html(entry, number, by_name, solo, last):
     name = _label(entry)
     classes, attrs, body = ["ch"], f' data-bar="{number}"', ""
     if name == chordmark_render.PERCENT:
         classes.append("repeat")
         attrs += ' title="Repeat the previous chord"'
-        body = "/"
+        body = "%"
     elif name:
         frets = _frets(entry)
         if frets:
             attrs += f' data-voicing="{_voicing_attr(frets)}"'
         body = _name_html(name, _variant_mark(entry, by_name))
-    if solo and body:
+    if last:
+        classes.append("last")  # the divider that follows brings its own space
+    elif solo and body:
         classes.append("solo")
     return f'<span class="{" ".join(classes)}"{attrs}>{body}</span>'
 
 
-def _unit(chord_html, lyric, join=False):
+_SLASH = '<span class="slash"><span class="ch">/</span></span>'
+# The same divider drawn again by CSS, so copied text has one slash per boundary.
+_SLASH_AGAIN = '<span class="slash again"><span class="ch"></span></span>'
+
+
+def _unit(chord_html, lyric, join=False, end=False):
+    """A chord above its lyric. The last unit of a bar also carries the divider."""
+    if end:
+        chord_html = f'<span class="lane">{chord_html}{_SLASH}</span>'
     return (
-        f'<span class="unit">{chord_html}'
+        f'<span class="unit{" end" if end else ""}">{chord_html}'
         f'<span class="ly{" join" if join else ""}"><span>{_html.escape(lyric)}</span></span></span>'
     )
 
@@ -298,50 +331,60 @@ def _unit(chord_html, lyric, join=False):
 def _split_head(words, label):
     """Keep just enough words under a chord to fill its width; the rest flow freely."""
     size = 1
-    while size < len(words) and len(" ".join(words[:size])) < len(label) * 1.25 + 1:
+    while size < len(words) and len(" ".join(words[:size])) < len(label) * 1.45 + 1:
         size += 1
     return " ".join(words[:size]), words[size:]
 
 
+def _bar_html(words, opening):
+    """Wrap a bar's words, tying the opening divider to the first chord."""
+    words[0][0] = f'<span class="hold">{opening}{words[0][0]}</span>'
+    body = " ".join(f'<span class="word">{"".join(units)}</span>' for units in words)
+    return f'<span class="bar">{body}</span>'
+
+
 def _flow_html(bars, first_number, by_name):
     """Set consecutive bars as running text, each chord fixed to its first syllable."""
-    slots = [
-        (number, entry)
-        for number, bar in enumerate(bars, first_number)
-        for entry in (bar or [None])  # an empty bar keeps its place in the line
+    lyric_slots = [
+        (b, e)
+        for b, bar in enumerate(bars)
+        for e, entry in enumerate(bar)
+        if (entry.get("text") or "").strip()
     ]
-    last_lyric = max(
-        (i for i, (_, e) in enumerate(slots) if e and (e.get("text") or "").strip()), default=-1
-    )
-    words_html = []  # each item is one unbreakable word: a list of units
+    last_lyric = lyric_slots[-1] if lyric_slots else (-1, -1)
+    html = []
     glued = False  # the previous syllable continues into the next one
-    for i, (number, entry) in enumerate(slots):
-        if entry is None:
-            blank = f'<span class="ch blank" data-bar="{number}" title="Empty bar"></span>'
-            units, tail = [_unit(blank, "", glued)], []
+    for b, bar in enumerate(bars):
+        number = first_number + b
+        words_html = []  # each item is one word: a list of units
+        for e, entry in enumerate(bar):
             starts_glued = glued
-        else:
+            sung_later = (b, e) < last_lyric
             raw = str(entry.get("text") or "").split()
             words = chordmark_render.lyric_display_text(
-                entry.get("text"), continuation_after=i < last_lyric
+                entry.get("text"), continuation_after=sung_later
             ).split()
-            starts_glued = glued
             if words:
-                glued = i < last_lyric and chordmark_render._continues_word(raw[-1])
+                glued = sung_later and chordmark_render._continues_word(raw[-1])
             head, tail = _split_head(words, _label(entry))
-            chord = _chord_html(entry, number, by_name, solo=not words)
-            units = [_unit(chord, head, glued and not tail)]
-        if starts_glued and words_html:
-            words_html[-1] += units
-        else:
-            words_html.append(units)
-        for j, word in enumerate(tail):
-            words_html.append(
-                [_unit('<span class="ch"></span>', word, glued and j == len(tail) - 1)]
-            )
-    kind = "flow" if last_lyric >= 0 else "flow instrumental"
-    body = " ".join(f'<span class="word">{"".join(units)}</span>' for units in words_html)
-    return f'<div class="{kind}">{body}</div>'
+            last = e == len(bar) - 1
+            end = last and not tail
+            chord = _chord_html(entry, number, by_name, not words, end)
+            unit = _unit(chord, head, glued and not tail, end)
+            if starts_glued and words_html:
+                words_html[-1].append(unit)
+            else:
+                words_html.append([unit])
+            for t, word in enumerate(tail, 1):
+                final = t == len(tail)
+                empty = '<span class="ch"></span>'
+                words_html.append([_unit(empty, word, glued and final, last and final)])
+        if not bar:  # an empty bar keeps its place between dividers
+            blank = f'<span class="ch blank" data-bar="{number}" title="Empty bar"></span>'
+            words_html.append([_unit(blank, "", glued, end=True)])
+        html.append(_bar_html(words_html, _SLASH_AGAIN if b else _SLASH))
+    kind = "flow" if lyric_slots else "flow instrumental"
+    return f'<div class="{kind}">{"".join(html)}</div>'
 
 
 def _song_html(song, fallback_title, per_row):
