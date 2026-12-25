@@ -12,21 +12,26 @@ async function init() {
   const albumSel = $("albumSel");
   const songSel = $("songSel");
 
-  $("workspaceSongs").addEventListener("click", () => {
-    if (state.activeView === "shapes") showView(state.lastSongView || "bars");
-  });
-  $("workspaceShapes").addEventListener("click", () => showView("shapes"));
+  if (typeof Shell === "object") Shell.wire();
 
   albumSel.addEventListener("change", () => {
     const album = albumSel.value;
-    const proceed = () => { albumSel.value = album; fillSongs(); loadSong(); };
+    const proceed = () => {
+      albumSel.value = album;
+      fillSongs();
+      loadSong({ view: state.activeView === "queue" ? "queue" : "bars" });
+    };
     if (!confirmDiscard(proceed)) { albumSel.value = state.album; return; }
     proceed();
   });
   songSel.addEventListener("change", () => {
     const file = songSel.value;
-    if (!confirmDiscard(() => { songSel.value = file; loadSong(); })) { songSel.value = state.file; return; }
-    loadSong();
+    const proceed = () => {
+      songSel.value = file;
+      loadSong({ view: state.activeView === "queue" ? "queue" : "bars" });
+    };
+    if (!confirmDiscard(proceed)) { songSel.value = state.file; return; }
+    proceed();
   });
 
   $("saveBtn").addEventListener("click", save);
@@ -141,14 +146,17 @@ async function init() {
   // Persisted in localStorage; `\` toggles the scan pane from the keyboard.
   $("scanToggle").addEventListener("click", () => toggleLayoutPane("pages"));
   $("songsToggle").addEventListener("click", () => toggleLayoutPane("songs"));
-  $("noteToggle").addEventListener("click", function openSongNote() {
-    if (state.activeView === "chordReview" && showView("bars", openSongNote) === false) return;
-    localStorage.setItem("qaHideSongs", "0");
-    applyLayoutToggles();
+  $("noteToggle").addEventListener("click", () => {
+    if (typeof Shell === "object" && Shell.drawerMode()) Shell.setDrawer(true, $("songsToggle"));
+    else {
+      localStorage.setItem("qaHideSongs", "0");
+      applyLayoutToggles();
+    }
     $("songNote").focus();
   });
   applyLayoutToggles();
   if (typeof wireBarsDisplay === "function") wireBarsDisplay();
+  window.SongView?.init?.();
   wireChordReview();
   wireScanReview();
   $("kbdHint").addEventListener("click", showShortcutDialog);
@@ -157,7 +165,9 @@ async function init() {
     const jsonEdits = typeof hasUnappliedJsonEdits === "function" && hasUnappliedJsonEdits();
     const chordDraft = typeof chordEditorHasDraft === "function" && chordEditorHasDraft();
     const lyricDraft = typeof hasLyricDrafts === "function" && hasLyricDrafts();
-    if (state.dirty || jsonEdits || chordDraft || lyricDraft) {
+    const otherDraft = Boolean(window.DraftGuard?.hasDraft?.() || window.ReviewQueue?.hasDraft?.() ||
+      window.ReviewQueue?.busy?.());
+    if (state.dirty || jsonEdits || chordDraft || lyricDraft || otherDraft) {
       e.preventDefault();
       e.returnValue = "";
     }
@@ -230,26 +240,56 @@ async function loadAlbums() {
 function applyLayoutToggles() {
   const reviewing = state.activeView === "chordReview";
   const shapes = state.activeView === "shapes";
-  const noPages = localStorage.getItem("qaHidePages") === "1";
-  const noSongs = reviewing || localStorage.getItem("qaHideSongs") === "1";
+  const drawer = typeof Shell === "object" && Shell.drawerMode();
+  const noPages = pagesHidden();
+  const noSongs = drawer ? !Shell.drawerOpen
+    : reviewing || localStorage.getItem("qaHideSongs") === "1";
   const layout = document.querySelector(".layout");
+  layout.classList.toggle("songs-drawer", drawer && !noSongs);
+  const backdrop = $("songsBackdrop");
+  if (backdrop) backdrop.hidden = !drawer || noSongs;
   layout.classList.toggle("chord-review-mode", reviewing);
   layout.classList.toggle("shapes-mode", shapes);
-  document.querySelector("header")?.classList.toggle("shapes-mode", shapes);
   layout.classList.toggle("no-pages", noPages);
   layout.classList.toggle("no-songs", noSongs);
   $("scanToggle").classList.toggle("active", !noPages);
   $("songsToggle").classList.toggle("active", !noSongs);
   $("scanToggle").setAttribute("aria-pressed", String(!noPages));
   $("songsToggle").setAttribute("aria-pressed", String(!noSongs));
-  $("songsToggle").disabled = reviewing;
+}
+
+// The scan earns its space while correcting, not while studying or exporting,
+// so that workspace remembers its own choice. On a phone the scan replaces the
+// working pane until the next view change (state.phoneScan).
+
+function studying() {
+  return typeof Shell === "object" && Shell.workspaceOf(state.activeView) === "study";
+}
+
+function pagesHidden() {
+  if (typeof Shell === "object" && Shell.singlePane()) return !state.phoneScan;
+  if (state.activeView === "queue") // Its crops are the scan; the page is extra, for one song.
+    return window.ReviewQueue?.scope !== "song" || localStorage.getItem("qaHidePagesQueue") !== "0";
+  if (studying()) return localStorage.getItem("qaHidePagesStudy") !== "0";
+  return localStorage.getItem("qaHidePages") === "1";
 }
 
 function toggleLayoutPane(which) {
-  const key = which === "pages" ? "qaHidePages" : "qaHideSongs";
-  localStorage.setItem(key, localStorage.getItem(key) === "1" ? "0" : "1");
+  if (which === "songs") {
+    if (typeof Shell === "object" && Shell.drawerMode()) {
+      Shell.setDrawer(!Shell.drawerOpen, $("songsToggle"));
+      return;
+    }
+    localStorage.setItem("qaHideSongs", localStorage.getItem("qaHideSongs") === "1" ? "0" : "1");
+    applyLayoutToggles();
+    return;
+  }
+  const show = pagesHidden();
+  if (typeof Shell === "object" && Shell.singlePane()) state.phoneScan = show;
+  else localStorage.setItem(state.activeView === "queue" ? "qaHidePagesQueue"
+    : studying() ? "qaHidePagesStudy" : "qaHidePages", show ? "0" : "1");
   applyLayoutToggles();
-  if (which === "pages" && localStorage.getItem(key) !== "1") updateScanSelection(true);
+  if (show) updateScanSelection(true);
 }
 
 function showShortcutDialog() {
@@ -346,6 +386,12 @@ function onKeydown(ev) {
   const typing = !!inCM ||
     (el && (el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT"));
 
+  if (state.activeView === "queue") {
+    // A focused checkbox is not a text field: the shortcuts go on working after a click.
+    window.ReviewQueue?.onKey?.(ev, Boolean(typing) && el.type !== "checkbox");
+    return;
+  }
+
   // ⌘S / Ctrl+S → Save (always)
   if ((ev.metaKey || ev.ctrlKey) && (ev.key === "s" || ev.key === "S")) {
     ev.preventDefault();
@@ -360,6 +406,12 @@ function onKeydown(ev) {
     return;
   }
   if (state.activeView === "shapes") {
+    if (!typing && (ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey &&
+        String(ev.key).toLowerCase() === "z" && window.HistoryUI?.undoLatest) {
+      ev.preventDefault();
+      window.HistoryUI.undoLatest();
+      return;
+    }
     if (!typing && (ev.key === "?" || ev.key === "/")) {
       ev.preventDefault();
       showShortcutDialog();
@@ -383,7 +435,7 @@ function onKeydown(ev) {
     }
     if (state.activeView === "chordReview" && !typing) {
       showView("bars");
-      $("chordReviewToggle").focus();
+      ($("workspaceSongs") || $("chordReviewToggle")).focus();
       return;
     }
     if (state.activeView === "bars" && $("editor").classList.contains("open")) {

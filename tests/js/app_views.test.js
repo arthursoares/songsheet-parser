@@ -399,8 +399,12 @@ test("Cmd-S and Ctrl-S apply valid JSON edits before saving, and block save on i
   cm.triggerExtraKey("Cmd-S");
 
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(h.apiRequests.length, 1);
-  assert.equal(JSON.parse(h.apiRequests[0].opts.body).songs[0].title, "Saved Via Cmd-S");
+  // One write, then a refresh of the song list; no second save.
+  const posts = h.apiRequests.filter((request) => request.opts?.method === "POST");
+  assert.equal(posts.length, 1);
+  assert.equal(JSON.parse(posts[0].opts.body).songs[0].title, "Saved Via Cmd-S");
+  const refresh = h.apiRequests.slice(h.apiRequests.indexOf(posts[0]) + 1);
+  assert.deepEqual(refresh.map((request) => request.path), ["/api/albums"]);
   assert.equal(h.context.state.doc.songs[0].title, "Saved Via Cmd-S");
   assert.equal(h.context.state.dirty, false);
   assert.equal(h.context.hasUnappliedJsonEdits(), false);

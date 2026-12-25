@@ -13,45 +13,76 @@
 <link rel="stylesheet" href="qa_shapes.css">
 <link rel="stylesheet" href="qa_base.css">
 <link rel="stylesheet" href="qa_interactions.css">
+<link rel="stylesheet" href="qa_history.css">
+<link rel="stylesheet" href="qa_shell.css">
+<link rel="stylesheet" href="qa_song.css">
+<link rel="stylesheet" href="qa_review.css">
 <link rel="stylesheet" href="qa_accessibility.css">
 </head>
 <body>
 <header>
-  <div class="header-zone header-library">
-  <nav class="qa-workspaces" aria-label="Workspace">
-    <button type="button" class="tab active" id="workspaceSongs" aria-pressed="true">Songs</button>
-    <button type="button" class="tab" id="workspaceShapes" aria-pressed="false">Shapes</button>
-  </nav>
-  <select id="albumSel" aria-label="Album"></select>
-  <select id="songSel" class="hidden"></select>
-  <span id="currentSongTitle" class="current-song-title" aria-live="polite"></span>
-  <span id="albumProgress" class="muted"></span>
+  <div class="topbar">
+    <button type="button" id="songsToggle" class="icon-btn" aria-label="Song list" title="Show or hide the song list"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h9"/></svg></button>
+    <span id="currentSongTitle" class="current-song-title" aria-live="polite"></span>
+    <nav class="qa-workspaces" aria-label="Workspace">
+      <button type="button" id="workspaceSongs" class="active" aria-pressed="true">Song</button>
+      <button type="button" id="workspaceReview" aria-pressed="false">Review</button>
+      <button type="button" id="workspaceStudy" aria-pressed="false">Study <span class="wide-only">&amp; Export</span></button>
+    </nav>
+    <div class="top-actions">
+      <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
+      <span class="edit-history song-only">
+        <button type="button" id="undoBtn" class="icon-btn" title="Undo (⌘Z / Ctrl+Z)" aria-label="Undo" disabled><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4 3.5 7.5 7 11M4 7.5h7.5a4.5 4.5 0 0 1 0 9H8"/></svg></button>
+        <button type="button" id="redoBtn" class="icon-btn" title="Redo (⌘⇧Z / Ctrl+Y)" aria-label="Redo" disabled><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m13 4 3.5 3.5L13 11m3-3.5H8.5a4.5 4.5 0 0 0 0 9H12"/></svg></button>
+      </span>
+      <button type="button" id="saveBtn" class="song-only" title="Save song (⌘S / Ctrl+S)">Save</button>
+      <button type="button" id="tabReview" class="finish-btn song-only" aria-pressed="false">Finish <span class="wide-only">song</span><span id="reviewBadge" hidden></span></button>
+      <button type="button" id="historyBtn">History</button>
+      <details class="menu" id="moreMenu">
+        <summary class="icon-btn" aria-label="More" title="More"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h.01M10 10h.01M16 10h.01" stroke-width="3"/></svg></summary>
+        <div class="menu-panel">
+          <div id="narrowTools" class="narrow-tools"></div>
+          <button type="button" id="noteToggle" class="song-only">Song note</button>
+          <button type="button" id="spellToggle" aria-label="Toggle note spelling" title="Toggle note spelling">♯/♭</button>
+          <button type="button" id="kbdHint" aria-label="Keyboard shortcuts" aria-haspopup="dialog" aria-controls="shortcutDialog" title="Keyboard shortcuts (? or /)">Keyboard shortcuts <kbd>?</kbd></button>
+          <div class="menu-label">Advanced</div>
+          <button type="button" id="tabJson" class="song-only" aria-pressed="false">Edit song JSON</button>
+        </div>
+      </details>
+    </div>
   </div>
-  <div class="header-zone header-review">
-  <select id="keySel" title="song key (for interval analysis)">
-    <option value="">key: —</option>
-  </select>
-  <label class="song-status-control">
-    <select id="statusSel" aria-label="Song status">
-      <option value="pending">○ pending</option>
-      <option value="in_progress">◐ in progress</option>
-      <option value="done">✓ done</option>
-    </select>
-  </label>
-  <button id="reviewDoneWarning" class="tab" type="button" hidden></button>
-  <button type="button" id="nextFlagBtn" class="tab" title="jump to next flagged chord (} next, { previous; ]/[ step every chord)">Next flagged (<span id="flagCount">0</span>) ›</button>
-  <button type="button" id="chordReviewToggle" class="tab" aria-pressed="false">Review</button>
-  </div>
-  <div class="header-zone header-actions">
-  <button type="button" id="undoBtn" class="tab" title="Undo (⌘Z / Ctrl+Z)" aria-label="Undo" disabled>↶</button>
-  <button type="button" id="redoBtn" class="tab" title="Redo (⌘⇧Z / Ctrl+Y)" aria-label="Redo" disabled>↷</button>
-  <button type="button" id="songsToggle" class="tab" aria-label="Toggle song list" title="show/hide the song list (focus mode)">☰</button>
-  <button type="button" id="scanToggle" class="tab" aria-label="Toggle PDF scan" title="show/hide the PDF scan pane (\)">⊞</button>
-  <button type="button" id="noteToggle" class="tab" title="Edit song note">Note</button>
-  <button type="button" id="spellToggle" class="tab" aria-label="Toggle note spelling" title="toggle note spelling">♯/♭</button>
-  <span id="saveStatus" class="muted" role="status" aria-live="polite"></span>
-  <button class="kbdhint" id="kbdHint" type="button" aria-label="Keyboard shortcuts" aria-haspopup="dialog" aria-controls="shortcutDialog" title="Keyboard shortcuts (? or /)">?</button>
-  <button type="button" id="saveBtn" class="btn-primary" title="Save song (⌘S / Ctrl+S)">Save ⌘S</button>
+  <div class="subbar">
+    <div class="viewtabs" data-workspace="song" aria-label="Song views">
+      <button type="button" id="tabBars" class="active">Chart</button>
+      <button type="button" id="tabLyrics">Lyrics</button>
+    </div>
+    <div class="review-nav" role="group" aria-label="Review">
+      <button type="button" id="tabQueue">Review queue</button>
+      <details class="menu" id="reviewTools">
+        <summary><span id="reviewToolsLabel">Other review tools</span></summary>
+        <div class="menu-panel">
+          <button type="button" id="reviewStep"><span>Chord by chord<small>Step through this song in order</small></span></button>
+          <button type="button" id="tabDict"><span>Dictionary<small>Rename or merge chords in this song</small></span></button>
+          <button type="button" id="workspaceShapes"><span>Shapes<small>Settle scan matches and shapes across songs</small></span></button>
+        </div>
+      </details>
+    </div>
+    <div class="viewtabs" data-workspace="study" aria-label="Study and export views" hidden>
+      <button type="button" id="tabHarmony">Harmony</button>
+      <button type="button" id="tabPreview">Preview &amp; export</button>
+    </div>
+    <div class="viewtabs-title" data-for="finish">Finish song</div>
+    <div class="viewtabs-title" data-for="advanced">Song JSON</div>
+    <div class="context-tools song-only">
+      <button id="reviewDoneWarning" type="button" hidden></button>
+      <label id="keyTool" class="key-tool"><span>Song key</span>
+        <select id="keySel" title="Song key, used for intervals and harmony">
+          <option value="">key: —</option>
+        </select></label>
+      <button type="button" id="nextFlagBtn" title="Next chord needing attention (Shift+→ or }; previous is Shift+← or {)">Next flagged <span id="flagCount" class="count">0</span></button>
+      <button type="button" id="chordReviewToggle" aria-pressed="false">Review</button>
+      <button type="button" id="scanToggle" aria-label="Scan" title="Show or hide the scan (\)"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="2.5" width="12" height="15" rx="1.5"/><path d="M7 6.5h6M7 10h6M7 13.5h3"/></svg><span>Scan</span></button>
+    </div>
   </div>
 </header>
 <dialog id="shortcutDialog" class="shortcut-dialog" aria-labelledby="shortcutDialogTitle">
@@ -68,27 +99,39 @@
           <dt><kbd>L</kbd> / <kbd>→</kbd> / <kbd>]</kbd></dt><dd>Next chord</dd>
           <dt><kbd>J</kbd> / <kbd>↓</kbd></dt><dd>Next bar</dd>
           <dt><kbd>K</kbd> / <kbd>↑</kbd></dt><dd>Previous bar</dd>
-          <dt class="flagged"><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>{</kbd></dt><dd class="flagged">Previous flagged chord (also <kbd>Shift</kbd>+<kbd>H</kbd> in Chord Review)</dd>
-          <dt class="flagged"><kbd>Shift</kbd>+<kbd>→</kbd> / <kbd>}</kbd></dt><dd class="flagged">Next flagged chord (also <kbd>Shift</kbd>+<kbd>L</kbd> in Chord Review)</dd>
+          <dt class="flagged"><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>{</kbd></dt><dd class="flagged">Previous flagged chord (also <kbd>Shift</kbd>+<kbd>H</kbd> in Chord by chord)</dd>
+          <dt class="flagged"><kbd>Shift</kbd>+<kbd>→</kbd> / <kbd>}</kbd></dt><dd class="flagged">Next flagged chord (also <kbd>Shift</kbd>+<kbd>L</kbd> in Chord by chord)</dd>
         </dl>
       </section>
       <section class="shortcut-group">
-        <h3>Arrange chords</h3>
+        <h3>Edit chords</h3>
         <dl class="shortcut-list">
-          <dt><kbd>Shift</kbd>+<kbd>H</kbd></dt><dd>Move earlier within bar (Bars)</dd>
-          <dt><kbd>Shift</kbd>+<kbd>L</kbd></dt><dd>Move later within bar (Bars)</dd>
-          <dt><kbd>Shift</kbd>+<kbd>J</kbd></dt><dd>Move to next bar (Bars)</dd>
-          <dt><kbd>Shift</kbd>+<kbd>K</kbd></dt><dd>Move to previous bar (Bars)</dd>
-          <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Apply numbered chord name and mark reviewed</dd>
+          <dt><kbd>Shift</kbd>+<kbd>H</kbd></dt><dd>Move earlier within bar (Chart)</dd>
+          <dt><kbd>Shift</kbd>+<kbd>L</kbd></dt><dd>Move later within bar (Chart)</dd>
+          <dt><kbd>Shift</kbd>+<kbd>J</kbd></dt><dd>Move to next bar (Chart)</dd>
+          <dt><kbd>Shift</kbd>+<kbd>K</kbd></dt><dd>Move to previous bar (Chart)</dd>
+          <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Fill the chord name field with a numbered suggestion</dd>
         </dl>
       </section>
       <section class="shortcut-group">
-        <h3>Chord review</h3>
+        <h3>Review queue</h3>
+        <dl class="shortcut-list">
+          <dt><kbd>J</kbd> / <kbd>K</kbd></dt><dd>Next / previous case</dd>
+          <dt><kbd>H</kbd> / <kbd>L</kbd></dt><dd>Previous / next chord in the case</dd>
+          <dt><kbd>X</kbd></dt><dd>Select or clear this chord (<kbd>Shift</kbd>+<kbd>X</kbd> selects all shown)</dd>
+          <dt><kbd>A</kbd></dt><dd>Use the printed fingering on the selected chords</dd>
+          <dt><kbd>R</kbd></dt><dd>Approve the selected chords as stored (<kbd>Shift</kbd>+<kbd>R</kbd> reopens them)</dd>
+          <dt><kbd>S</kbd> / <kbd>E</kbd></dt><dd>Defer / write a correction</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Clear the selection</dd>
+        </dl>
+      </section>
+      <section class="shortcut-group">
+        <h3>Chord by chord</h3>
         <dl class="shortcut-list">
           <dt><kbd>A</kbd></dt><dd>Apply printed voicing (when different), mark reviewed and advance</dd>
-          <dt><kbd>R</kbd></dt><dd>Mark reviewed and stay in Bars or Chord Review</dd>
-          <dt><kbd>Space</kbd></dt><dd>Apply edits, mark reviewed and advance in Bars or Chord Review</dd>
-          <dt><kbd>S</kbd></dt><dd>Defer this chord (advances in Chord Review)</dd>
+          <dt><kbd>R</kbd></dt><dd>Mark reviewed and stay in Chart or Chord by chord</dd>
+          <dt><kbd>Space</kbd></dt><dd>Apply edits, mark reviewed and advance in Chart or Chord by chord</dd>
+          <dt><kbd>S</kbd></dt><dd>Defer this chord (advances in Chord by chord)</dd>
         </dl>
       </section>
       <section class="shortcut-group">
@@ -98,7 +141,7 @@
           <dt><kbd>\</kbd></dt><dd>Toggle PDF scan pane</dd>
           <dt><kbd>⌘/Ctrl</kbd>+<kbd>S</kbd></dt><dd>Save song</dd>
           <dt><kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>Apply JSON edits to model (JSON tab)</dd>
-          <dt><kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd></dt><dd>Undo</dd>
+          <dt><kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd></dt><dd>Undo (latest saved decision in Review and Shapes)</dd>
           <dt><kbd>⌘⇧Z</kbd> / <kbd>Ctrl+Y</kbd></dt><dd>Redo</dd>
           <dt><kbd>Enter</kbd></dt><dd>Apply and mark reviewed in the chord name or anchored lyric field. Apply edits in fretboard or song lyric fields.</dd>
           <dt><kbd>F2</kbd></dt><dd>Edit the focused lyric in Flow or Arrange</dd>
@@ -109,9 +152,12 @@
     </div>
   </form>
 </dialog>
+<div id="songsBackdrop" class="songs-backdrop" hidden></div>
 <div class="layout">
-  <div class="col songs" id="songsPanel">
+  <div class="col songs" id="songsPanel" role="region" aria-label="Songs">
     <div class="songs-tools">
+      <div class="songs-album"><select id="albumSel" aria-label="Album"></select><span id="albumProgress"></span></div>
+      <select id="songSel" class="hidden"></select>
       <div class="songs-search"><input type="text" id="songSearch" aria-label="Search songs" placeholder="search songs…" autocomplete="off"><button type="button" id="songSearchClear" class="tab" aria-label="Clear song search" hidden>×</button></div>
       <div class="songs-filter" id="songsFilter">
         <button type="button" data-filter="all" class="active" aria-pressed="true">All</button>
@@ -131,15 +177,6 @@
   </div>
   <div class="col left" id="pages"></div>
   <div class="col right">
-    <div class="viewtabs">
-      <button type="button" id="tabBars" class="tab active">Bars</button>
-      <button type="button" id="tabLyrics" class="tab">Lyrics</button>
-      <button type="button" id="tabReview" class="tab">Verification<span id="reviewBadge" hidden></span></button>
-      <button type="button" id="tabDict" class="tab">Dictionary</button>
-      <button type="button" id="tabHarmony" class="tab">Harmony</button>
-      <button type="button" id="tabPreview" class="tab">Preview</button>
-      <button type="button" id="tabJson" class="tab">JSON</button>
-    </div>
     <div class="chord-workspace">
       <div id="barsDisplay" class="bars-display" aria-label="Bars display">
         <label><input type="checkbox" data-display="diagrams" checked> Diagrams</label>
@@ -157,53 +194,82 @@
             <div id="chordReviewContext" class="chord-review-context"></div>
           </div>
           <div class="chord-review-nav" aria-label="Chord review navigation">
-            <button id="chordReviewPrev" type="button" aria-keyshortcuts="h ArrowLeft" title="previous chord (H or ←)">Previous <span class="chord-review-key">H / ←</span></button>
-            <button id="chordReviewNext" type="button" aria-keyshortcuts="l ArrowRight" title="next chord (L or →)">Next <span class="chord-review-key">L / →</span></button>
+            <button id="chordReviewPrev" type="button" aria-keyshortcuts="h ArrowLeft" title="previous chord (H or ←)">Previous <kbd>H</kbd></button>
+            <button id="chordReviewNext" type="button" aria-keyshortcuts="l ArrowRight" title="next chord (L or →)">Next <kbd>L</kbd></button>
             <button id="chordReviewNextFlagged" type="button">Next flagged</button>
           </div>
         </div>
         <div id="chordReviewMessage" class="chord-review-message" role="status" aria-live="polite"></div>
         <div id="chordReviewContent" hidden>
-          <div class="chord-review-compare">
-            <section class="chord-review-card" aria-label="Current voicing">
-              <h2>Current voicing</h2>
-              <div id="chordReviewDiagram" class="chord-review-diagram"></div>
-              <code id="chordReviewCurrent" class="chord-review-value"></code>
-            </section>
-            <section class="chord-review-card" aria-label="Printed fingering">
-              <h2>Printed fingering</h2>
+          <div class="case-compare">
+            <section class="case-card" aria-label="Printed fingering">
+              <h2>Printed</h2>
               <div class="chord-review-crop-wrap">
                 <img id="chordReviewCrop" class="chord-review-crop" alt="Magnified printed chord diagram crop" hidden>
               </div>
               <div id="chordReviewSourceStatus" class="chord-review-source"></div>
+            </section>
+            <section class="case-card" aria-label="How the print was read">
+              <h2>Print read as</h2>
+              <div id="chordReviewPrintedDiagram" class="case-diagram"></div>
               <code id="chordReviewProposed" class="chord-review-value"></code>
             </section>
+            <section class="case-card" aria-label="Current voicing">
+              <h2>Stored</h2>
+              <div id="chordReviewStoredDiagram" class="case-diagram"></div>
+              <div id="chordReviewDiagram" hidden></div>
+              <code id="chordReviewCurrent" class="chord-review-value"></code>
+            </section>
           </div>
-          <div class="chord-review-actions" aria-label="Chord review decision">
-            <button id="chordReviewAccept" class="accept" type="button" aria-keyshortcuts="A">Use printed and review <span class="chord-review-key">A</span></button>
-            <button id="chordReviewKeep" type="button" aria-keyshortcuts="Space">Mark reviewed <span class="chord-review-key">Space</span></button>
-            <button id="chordReviewSkip" type="button" aria-keyshortcuts="S">Defer <span class="chord-review-key">S</span></button>
-            <button id="chordReviewEdit" type="button" aria-keyshortcuts="E">Edit chord <span class="chord-review-key">E</span></button>
-            <button id="chordReviewDone" type="button" hidden>Mark song done &amp; next song</button>
-          </div>
+          <p id="chordReviewComparison" class="case-result" role="status"></p>
           <div id="chordReviewEditorSlot"></div>
           <div class="chord-review-suggestions">
-            <div class="chord-review-suggestions-label">Chord names</div>
+            <div class="chord-review-suggestions-label">Names for the stored fingering</div>
             <div id="chordReviewSuggestions" class="suggest" aria-label="Chord names"></div>
           </div>
-          <div class="chord-review-help">Shift + ← / →, Shift + H / L, or { / } moves between flagged chords.</div>
+          <div class="chord-review-actions" role="group" aria-label="Chord review decision">
+            <button id="chordReviewAccept" class="accept" type="button" aria-keyshortcuts="A">Use printed and review <kbd>A</kbd></button>
+            <button id="chordReviewKeep" type="button" aria-keyshortcuts="Space">Mark reviewed <kbd>Space</kbd></button>
+            <button id="chordReviewSkip" type="button" aria-keyshortcuts="S">Defer <kbd>S</kbd></button>
+            <button id="chordReviewEdit" type="button" aria-keyshortcuts="E">Edit chord <kbd>E</kbd></button>
+            <button id="chordReviewDone" type="button" hidden>Mark song done &amp; next song</button>
+          </div>
         </div>
       </section>
+      <section id="reviewQueue" class="hidden" aria-label="Review queue"></section>
     </div>
     <div id="lyrics" class="hidden"></div>
-    <div id="review" class="hidden">
-      <button id="verificationChordProgress" type="button" class="tab"></button>
-      <div id="reviewSourceIssues" class="review-source-issues hidden"></div>
-      <div class="review-controls">
-        <label>Reviewer <input id="reviewReviewer" type="text" autocomplete="name"></label>
-        <label>Default evidence note <input id="reviewDefaultEvidence" type="text" placeholder="Checked against book scan"></label>
+    <div id="review" class="hidden finish">
+      <div class="finish-head">
+        <div><h1>Finish song</h1><p id="finishSummary" class="finish-summary" role="status"></p></div>
+        <label class="song-status-control">Song status
+          <select id="statusSel" aria-label="Song status">
+            <option value="pending">○ pending</option>
+            <option value="in_progress">◐ in progress</option>
+            <option value="done">✓ done</option>
+          </select>
+        </label>
       </div>
-      <button id="reviewDone" type="button" class="btn-primary" hidden>All fields verified — Mark song done &amp; Save</button>
+      <section class="finish-step" aria-labelledby="finishChords">
+        <h2 id="finishChords">Settle the chords</h2>
+        <button id="verificationChordProgress" type="button"></button>
+        <div id="reviewFlagsTitle" class="review-flags-title">Flagged chords (0)</div>
+        <div id="reviewFlags"></div>
+      </section>
+      <section class="finish-step" aria-labelledby="finishFields">
+        <h2 id="finishFields">Check the whole song against the book</h2>
+        <div id="reviewSourceIssues" class="review-source-issues hidden"></div>
+        <div class="review-controls">
+          <label>Reviewer <input id="reviewReviewer" type="text" autocomplete="name"></label>
+          <label>Default evidence note <input id="reviewDefaultEvidence" type="text" placeholder="Checked against book scan"></label>
+        </div>
+        <div id="reviewMsg" class="review-message"></div>
+        <div class="review-table-wrap">
+        <table class="review-table">
+          <thead><tr><th>Field</th><th>Status</th><th>Reviewer &amp; time</th><th>Evidence</th><th>Actions</th></tr></thead>
+          <tbody id="reviewStatusBody"></tbody>
+        </table>
+        </div>
       <details id="reviewDetails">
       <summary>Custom status and evidence</summary>
       <div class="review-controls">
@@ -228,15 +294,12 @@
         <button type="button" id="reviewRecord" class="btn-primary">Record review</button>
       </div>
       </details>
-      <div id="reviewMsg" class="review-message"></div>
-      <div class="review-table-wrap">
-      <table class="review-table">
-        <thead><tr><th>Field</th><th>Status</th><th>Reviewer &amp; time</th><th>Evidence</th><th>Actions</th></tr></thead>
-        <tbody id="reviewStatusBody"></tbody>
-      </table>
-      </div>
-      <div id="reviewFlagsTitle" class="review-flags-title">Flagged chords (0)</div>
-      <div id="reviewFlags"></div>
+      </section>
+      <section class="finish-step" aria-labelledby="finishDone">
+        <h2 id="finishDone">Mark it done</h2>
+        <p id="finishBlockers" class="muted"></p>
+        <button id="reviewDone" type="button" class="btn-primary" hidden>All fields verified — Mark song done &amp; Save</button>
+      </section>
     </div>
     <div id="dict" class="hidden"></div>
     <div id="harmony" class="hidden">
@@ -378,6 +441,10 @@
 <script src="app_dict.js"></script>
 <script src="app_shapes.js"></script>
 <script src="app_accessibility.js"></script>
+<script src="app_history.js"></script>
+<script src="app_shell.js"></script>
+<script src="app_review_queue.js"></script>
+<script src="app_song.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

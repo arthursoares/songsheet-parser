@@ -258,22 +258,27 @@ test("a reviewed chord needs re-review after its chord name changes", () => {
   assert.match(app.get("chordReviewPosition").textContent, /0 reviewed/);
 });
 
-test("1-4 in Chord Review marks the chord reviewed with updated snapshot (matching Bars)", () => {
+test("1-4 in Chord Review only fill the name until the reviewer applies it", () => {
   const app = harness();
+  const before = structuredClone(app.entries[0]);
   app.key("2");
-  assert.equal(app.entries[0].chord, "Am/C");
-  assert.equal(app.entries[0].chord_review.status, "reviewed");
-  assert.equal(app.entries[0].chord_review.snapshot.chord, "Am/C");
-  assert.match(app.get("chordReviewContext").textContent, /Reviewed/);
-  assert.match(app.get("chordReviewPosition").textContent, /1 reviewed/);
-  assert.match(app.get("chordReviewMessage").textContent, /applied and chord reviewed/i);
-
-  // Applying a numbered suggestion on an already-reviewed chord updates both chord and snapshot.
+  assert.equal(app.get("edName").value, "Am/C");
+  assert.deepEqual(app.entries[0], before);
+  assert.equal(app.undoCount(), 0);
+  assert.equal(app.dirty(), false);
+  assert.notEqual(app.focused(), app.get("edName")); // A repeated Enter cannot apply it.
+  assert.match(app.get("chordReviewMessage").textContent, /Filled in Am\/C/);
   app.key("3");
+  assert.equal(app.get("edName").value, "C6");
+  assert.deepEqual(app.entries[0], before);
+  app.get("edApplyOnly").click();
   assert.equal(app.entries[0].chord, "C6");
-  assert.equal(app.entries[0].chord_review.status, "reviewed");
-  assert.equal(app.entries[0].chord_review.snapshot.chord, "C6");
-  assert.match(app.get("chordReviewContext").textContent, /Reviewed/);
+  assert.equal(app.entries[0].chord_review, undefined);
+  assert.match(app.get("chordReviewMessage").textContent, /not reviewed.*Save/);
+  app.key("2");
+  app.key("r");
+  assert.equal(app.entries[0].chord, "Am/C");
+  assert.equal(app.entries[0].chord_review.snapshot.chord, "Am/C");
 });
 
 test("editor Apply marks the resulting chord reviewed in the same undo action", () => {
@@ -304,7 +309,7 @@ test("E edits inline; rejecting navigation retains its draft and R applies it on
   assert.equal(editor.parentElement, app.get("chordReviewEditorSlot"));
   assert.equal(app.focused(), app.get("edName"));
   assert.equal(app.get("edScanProposal").hidden, false);
-  assert.match(editor.innerHTML, /Save & review/);
+  assert.match(editor.innerHTML, /Apply & review/);
   app.get("edText").value = "corrected lyric";
   app.rejectDiscard();
   app.key("ArrowRight");
@@ -354,7 +359,7 @@ test("Apply and Continue applies a retained Bars draft while Lyrics is active", 
   await app.get("unsavedApply").onclick();
   assert.equal(app.entries[0].chord, "Cmaj7");
   assert.equal(app.entries[0].text, "retained lyric");
-  assert.equal(app.entries[0].chord_review.status, "reviewed");
+  assert.equal(app.entries[0].chord_review, undefined); // Leaving is not approval.
   assert.equal(app.undoCount(), 1);
   assert.equal(resumed, 1);
   assert.equal(app.get("unsavedDialog").open, false);
@@ -660,16 +665,14 @@ test("bar controls neither discard a draft nor create fake UI splits", () => {
   assert.equal(app.undoCount(), 0);
 });
 
-test("numbered suggestions apply the matching name and slash opens help", () => {
+test("numbered suggestions fill the matching name and slash opens help", () => {
   const app = harness();
-  app.key("2");
-  assert.equal(app.entries[0].chord, "Am/C");
-  assert.equal(app.focused(), app.chips[0]);
   app.state.activeView = "bars";
   app.key("l");
   app.key("4");
   assert.equal(app.get("edName").value, "Em/C");
-  assert.equal(app.entries[0].chord, "Em/C");
+  assert.equal(app.entries[0].chord, "C");
+  assert.equal(app.undoCount(), 0);
   assert.equal(app.key("/", { target: { tagName: "INPUT" } }), false);
   assert.equal(app.key("/"), true);
   assert.equal(app.get("shortcutDialog").open, true);

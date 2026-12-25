@@ -1,0 +1,262 @@
+/* Application shell: header, workspaces, panes and their responsive layout,
+   plus the chord-review and Finish song surfaces. Loaded after the view styles. */
+.icon{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+kbd{font:11px/1.3 ui-monospace,monospace}
+
+/* ---- header ---- */
+body>header{flex:0 0 auto;position:relative;z-index:30;background:var(--bg);border-bottom:1px solid var(--border)}
+.topbar,.subbar{display:flex;align-items:center;gap:12px;padding:0 14px}
+.topbar{min-height:52px}
+.subbar{min-height:44px;padding-bottom:4px}
+body>header :is(button,select,summary){min-height:34px;font-size:13px;white-space:nowrap}
+body>header button:not(.active,.dirty,#reviewDoneWarning){background:transparent;color:var(--muted);border:1px solid transparent;border-radius:7px;padding:4px 10px}
+body>header button:enabled:not(.active,.dirty):hover,.menu>summary:hover{background:var(--panel-2);color:var(--text)}
+body>header button:disabled{opacity:.4}
+.icon-btn,body>header button.icon-btn{display:inline-grid;place-items:center;width:36px;padding:0}
+.current-song-title{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 19px/1.2 var(--font-display);letter-spacing:-.01em}
+/* Selected workspace: ivory block, as on a record sleeve. */
+.qa-workspaces{display:flex;gap:2px;padding:3px;background:var(--panel);border-radius:10px}
+.qa-workspaces button{border-radius:7px;font-weight:600}
+body>header .qa-workspaces button{padding:4px 16px}
+body>header .qa-workspaces .active{background:var(--accent);color:var(--accent-ink);border:1px solid transparent}
+.top-actions{flex:1 1 0;display:flex;align-items:center;justify-content:flex-end;gap:6px;min-width:0}
+.edit-history{display:flex}
+.save-status{min-width:0;color:var(--muted);font-size:12px;line-height:1.3;text-align:right;text-wrap:balance}
+#saveBtn{border-color:var(--border-2)!important;font-weight:600}
+#saveBtn.dirty{background:var(--accent);color:var(--accent-ink);border-radius:7px;padding:4px 12px}
+.count,#reviewBadge{margin-left:5px;padding:1px 7px;border-radius:9px;background:var(--bad-bg);color:var(--bad);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+.finish-btn.active{background:var(--sel);color:var(--text);border:1px solid var(--accent);border-radius:7px;padding:4px 10px}
+
+.menu{position:relative}
+.menu>summary{list-style:none;min-height:34px;border-radius:7px;color:var(--muted);cursor:pointer}
+.menu>summary::-webkit-details-marker{display:none}
+.menu[open]>summary{background:var(--panel-2);color:var(--text)}
+.menu-panel{position:absolute;z-index:5;right:0;top:calc(100% + 6px);display:grid;min-width:220px;padding:6px;background:var(--panel-2);border-radius:11px;box-shadow:0 0 0 1px #ffffff14,0 12px 32px #000a}
+body>header .menu-panel button{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;color:var(--text);border-radius:6px}
+body>header .menu-panel button:enabled:hover,body>header .menu-panel .active{background:var(--sel)}
+.key-tool>span{display:none}
+.menu-panel .key-tool{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:4px 10px;font-size:13px}
+.menu-panel .key-tool>span{display:inline}
+.menu-panel #spellToggle::before{content:"Note spelling"}
+.menu-label{padding:10px 10px 4px;margin-top:4px;border-top:1px solid var(--border);color:var(--muted);font-size:12px}
+
+.viewtabs{display:flex;gap:4px;height:40px}
+body>header .viewtabs button{position:relative;height:100%;padding:0 10px;border:0;border-radius:0;background:transparent;font-size:14px;color:var(--muted)}
+body>header .viewtabs .active{color:var(--text);font-weight:600}
+.viewtabs .active::after{content:"";position:absolute;inset:auto 10px 0;height:2px;background:var(--accent)}
+.viewtabs-title{display:none;font-weight:600}
+body[data-workspace=finish] [data-for=finish],body[data-workspace=advanced] [data-for=advanced]{display:block}
+.context-tools{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0}
+.context-tools #scanToggle{display:inline-flex;align-items:center;gap:6px}
+body>header .context-tools .active{background:var(--sel);color:var(--text);border:1px solid transparent;border-radius:7px;padding:4px 10px}
+#reviewDoneWarning{min-width:0;overflow:hidden;text-overflow:ellipsis;background:var(--bad-bg);color:var(--bad);border:0;border-radius:7px;padding:4px 10px;font-size:12px}
+body:not([data-workspace=song]) :is(#nextFlagBtn,#chordReviewToggle){display:none}
+body:is([data-workspace=finish],[data-workspace=advanced]) .key-tool{display:none}
+/* The library view writes files itself, so controls for one open song step aside. */
+body[data-view=shapes] :is(.song-only,.current-song-title:empty){display:none}
+body[data-view=shapes] .current-song-title{visibility:hidden}
+
+/* ---- panes ---- */
+.layout{--songs:236px;position:relative;display:grid;flex:1;min-height:0;grid-template-columns:var(--songs) minmax(0,1fr) minmax(0,1fr)}
+.layout.no-pages{grid-template-columns:var(--songs) minmax(0,1fr)}
+.layout.no-songs{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.layout.no-pages.no-songs{grid-template-columns:minmax(0,1fr)}
+.layout.no-pages .col.left,.layout.no-songs .col.songs{display:none}
+.songs-album{display:flex;align-items:center;gap:8px}
+.songs-album select{flex:1;min-width:0;font-weight:600}
+#albumProgress{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.songs-drawer .col.songs{position:absolute;z-index:25;inset:0 auto 0 0;width:min(300px,86vw);box-shadow:0 0 0 1px #ffffff14,16px 0 48px #000c}
+.songs-backdrop{position:fixed;inset:0;z-index:24;background:#0008}
+
+.editor{display:none;min-width:0;min-height:0;overflow:auto;padding:16px;background:var(--panel);border-left:1px solid var(--border)}
+.editor.open:not(.hidden){display:block}
+.editor.editor-inline{padding:14px;border:0;border-radius:10px;background:var(--panel-2)}
+.layout>.editor .ed-actions{background:var(--panel)}
+@media (min-width:1180px){
+  .layout:has(>.editor.open:not(.hidden)){grid-template-columns:var(--songs) minmax(0,1fr) minmax(0,1fr) 352px}
+  .layout.no-pages:has(>.editor.open:not(.hidden)),.layout.no-songs:has(>.editor.open:not(.hidden)){grid-template-columns:minmax(0,1fr) minmax(0,1fr) 352px}
+  .layout.no-pages:not(.no-songs):has(>.editor.open:not(.hidden)){grid-template-columns:var(--songs) minmax(0,1fr) 352px}
+  .layout.no-pages.no-songs:has(>.editor.open:not(.hidden)){grid-template-columns:minmax(0,1fr) 352px}
+}
+/* The drawer is out of flow, so an open one must not claim a column. */
+.layout.songs-drawer{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.layout.songs-drawer.no-pages{grid-template-columns:minmax(0,1fr)}
+@media (min-width:1180px){
+  .layout.songs-drawer:has(>.editor.open:not(.hidden)){grid-template-columns:minmax(0,1fr) minmax(0,1fr) 352px}
+  .layout.songs-drawer.no-pages:has(>.editor.open:not(.hidden)){grid-template-columns:minmax(0,1fr) 352px}
+}
+/* Small laptop: scan above chart, editor alongside, so nothing is covered. */
+@media (min-width:900px) and (max-width:1179px){
+  .layout:has(>.editor.open:not(.hidden)):not(.no-pages){grid-template:"scan edit" minmax(0,44%) "work edit" minmax(0,1fr) / minmax(0,1fr) 352px}
+  .layout:has(>.editor.open:not(.hidden)):not(.no-pages)>.left{grid-area:scan;border-right:0;border-bottom:1px solid var(--border)}
+  .layout:has(>.editor.open:not(.hidden)):not(.no-pages)>.right{grid-area:work}
+  .layout:has(>.editor.open:not(.hidden)):not(.no-pages)>.editor{grid-area:edit}
+  .layout.no-pages:has(>.editor.open:not(.hidden)){grid-template-columns:minmax(0,1fr) 352px}
+}
+@media (max-width:899px){
+  .layout:not(.no-pages),.layout.songs-drawer:not(.no-pages){grid-template:minmax(0,40%) minmax(0,1fr) / minmax(0,1fr)}
+  .layout>.left{border-right:0;border-bottom:1px solid var(--border)}
+  .layout:has(>.editor.open:not(.hidden))>.right{display:none}
+  .layout>.editor{border-left:0}
+}
+@media (max-width:599px){
+  .layout:not(.no-pages),.layout.songs-drawer:not(.no-pages){grid-template:minmax(0,1fr) / minmax(0,1fr)}
+  .layout:not(.no-pages)>.right{display:none}
+  .layout:has(>.editor.open:not(.hidden))>.left{display:none}
+}
+.layout.shapes-mode{grid-template:minmax(0,1fr) / minmax(0,1fr)}
+
+/* ---- narrow header ---- */
+/* Between phone and laptop the actions set the width and the title gives way. */
+@media (max-width:1199px){
+  .top-actions{flex:0 0 auto}
+  .save-status{max-width:130px}
+}
+@media (max-width:1099px){
+  .wide-only{display:none}
+  .topbar{gap:8px;padding:0 10px}
+  .subbar{padding:0 10px 4px}
+  body>header .qa-workspaces button{padding:4px 12px}
+}
+@media (max-width:899px){
+  .topbar{flex-wrap:wrap;padding-top:6px}
+  .current-song-title{font-size:17px}
+  .top-actions{flex:0 1 auto}
+  .qa-workspaces{order:5;flex:1 0 100%}
+  .qa-workspaces button{flex:1}
+  .save-status{position:absolute;right:10px;top:100%;z-index:1;max-width:calc(100vw - 20px);padding:4px 8px;background:var(--panel-2);border-radius:0 0 7px 7px;pointer-events:none}
+  .save-status:empty{display:none}
+}
+@media (max-width:599px){
+  .subbar{flex-wrap:wrap;gap:0 8px}
+  .viewtabs{flex:1 0 100%}
+  body>header .viewtabs button{flex:1;padding:0 4px;font-size:13px}
+  .context-tools{flex:1 1 100%;margin:0;overflow-x:auto;scrollbar-width:none}
+  .context-tools>*{flex:0 0 auto}
+  body>header :is(button,select,summary){min-height:40px}
+  .top-actions{gap:2px}
+  body>header .top-actions button:not(.icon-btn,.menu-panel button){padding:4px 8px}
+  #reviewBadge{display:none}
+  .viewtabs-title{flex:1}
+  body:is([data-workspace=finish],[data-workspace=advanced]) .context-tools{flex:0 0 auto}
+}
+
+/* ---- chart: several bars per row ---- */
+#bars{display:flex;flex-wrap:wrap;align-content:flex-start;align-items:stretch;gap:8px}
+#bars>:is(.section-label,.sec-empty,.empty,.load-error){flex:1 0 100%}
+#bars>.section-label{margin:14px 0 0}
+#bars>.section-label:first-child{margin-top:0}
+.section-label .seclabel{text-transform:none;letter-spacing:0;font:500 16px/1.3 var(--font-display);background:transparent}
+#bars>.bar{position:relative;flex:0 1 auto;min-width:148px;max-width:100%;margin:0;padding:8px;border:0;border-radius:12px;background:var(--panel)}
+#bars .barhead{min-height:24px;flex-wrap:nowrap;margin-bottom:4px}
+#bars .chips{gap:4px}
+#bars .chip{padding:7px 9px;border-color:transparent;border-radius:7px}
+#bars .chip .nm{font-size:15px}
+#bars .chip.sel{border-color:var(--accent)}
+#bars .chip:not(.sel) .mv{display:none}
+/* One row of compact bar tools on hover or focus; the words stay for assistive tech. */
+#bars .barmv{position:absolute;right:6px;top:6px;flex-wrap:nowrap;gap:2px;padding-left:10px;background:var(--panel);pointer-events:none}
+#bars .bar:is(:hover,:focus-within) .barmv{pointer-events:auto}
+#bars .barmv button{width:26px;height:24px;padding:0;overflow:hidden;font-size:0;color:var(--text)}
+#bars .barmv button::before{font:13px/22px var(--font-ui)}
+.barAddBefore::before{content:"+◂"}.barAddAfter::before{content:"▸+"}.barSplit::before{content:"½"}
+.barMerge::before{content:"⤓"}.barDel::before{content:"✕"}
+@media (hover:none){
+  #bars .barhead{flex-wrap:wrap}
+  #bars .barmv{position:static;padding:0;pointer-events:auto}
+  #bars .barmv button{width:32px;height:32px}
+}
+
+/* ---- chord by chord ---- */
+.chord-review-mode .col.right{padding:0}
+.chord-review-mode .chord-workspace{display:flex;flex-direction:column;overflow:hidden}
+/* The song becomes a strip, so the decision keeps the height. */
+.chord-review-mode #bars{flex:0 0 auto;flex-wrap:nowrap;gap:6px;padding:10px 16px;overflow:auto hidden;border-bottom:1px solid var(--border);scrollbar-width:thin}
+.chord-review-mode #bars>:is(.section-label,.sec-empty){flex:0 0 auto;margin:0;align-self:center}
+.chord-review-mode #bars>.bar{flex:0 0 auto;min-width:0;padding:4px}
+.chord-review-section-label{display:none;color:var(--muted);font-size:12px}
+.chord-review-mode .chord-review-section-label{display:block}
+.chord-review-mode #bars :is(.barhead,.seclabel,.secmv,.barAddFirst,.mv,.cdia,.vc,.nt,.ci,.iv,.chord-review-state){display:none}
+.chord-review-mode #bars .chip{max-width:120px;min-width:44px;padding:4px 8px}
+.chord-review-mode #bars .chip:has([data-review-status=reviewed]) .nm{color:var(--ok)}
+.chord-review-mode #bars .chip .tx{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.chord-review{flex:1;min-height:0;overflow:auto;padding:14px 16px 0}
+.chord-review-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.chord-review-title{min-width:0;flex:1}
+.chord-review-title h1{margin:4px 0 0;font:500 32px/1.1 var(--font-display);overflow-wrap:anywhere}
+.chord-review-context{color:var(--muted);font-size:13px}
+#chordReviewPosition{font-variant-numeric:tabular-nums}
+#chordReviewProgress{display:block;width:100%;max-width:360px;height:4px;margin-top:6px;accent-color:var(--ok)}
+.chord-review-nav,.chord-review-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.chord-review :is(.chord-review-nav,.chord-review-actions) button{min-height:38px;padding:6px 12px;background:var(--panel-2);border:1px solid transparent;border-radius:8px}
+.chord-review button:enabled:hover{border-color:var(--accent)}
+.chord-review button:disabled{opacity:.4;cursor:not-allowed}
+.chord-review button kbd{margin-left:4px;color:inherit;opacity:.75}
+.chord-review-message{min-height:18px;margin:4px 0;color:var(--muted);font-size:13px}
+.chord-review-message:empty{min-height:0}
+.case-compare{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;margin-top:10px;overflow:hidden;border-radius:12px;background:var(--border)}
+.case-card{display:flex;flex-direction:column;min-width:0;padding:12px;background:var(--panel)}
+.case-card h2{margin:0 0 8px;color:var(--muted);font-size:13px;font-weight:600}
+.case-diagram,.chord-review-crop-wrap{flex:1;display:grid;place-items:center;min-height:124px}
+.case-diagram svg{display:block;width:100%;max-width:230px;height:auto}
+.case-empty{color:var(--muted)}
+.chord-review-crop{display:block;max-width:100%;max-height:136px;object-fit:contain;background:var(--paper);border-radius:6px}
+.chord-review-value{display:block;min-height:20px;margin-top:8px;color:var(--text);font:13px/1.45 ui-monospace,monospace;text-align:center;overflow-wrap:anywhere}
+.chord-review-source{color:var(--muted);font-size:12px;text-align:center}
+.case-result{margin:10px 0;color:var(--muted);text-wrap:pretty}
+.case-result[data-result=differs]{color:var(--bad);font-weight:600}
+.case-result[data-result=matches]{color:var(--ok)}
+#chordReviewEditorSlot:not(:empty){margin:12px 0}
+.chord-review-suggestions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-bottom:12px}
+.chord-review-suggestions .chord-review-suggestions-label{color:var(--muted);font-size:13px;font-weight:400;text-transform:none;letter-spacing:0}
+#chordReviewSuggestions{display:flex;flex-wrap:wrap;gap:4px}
+#chordReviewSuggestions .s{width:auto;margin:0;gap:8px}
+/* Decisions stay reachable however long the evidence is. */
+.chord-review-actions{position:sticky;bottom:0;z-index:2;margin:0 -16px;padding:10px 16px;background:var(--bg);border-top:1px solid var(--border)}
+.chord-review .chord-review-actions .accept{background:var(--accent);color:var(--accent-ink);font-weight:600}
+@container (max-width:560px){
+  .chord-review-head{flex-wrap:wrap;gap:8px}
+  .chord-review-title{flex-basis:100%}
+  .case-compare{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .case-card:first-child{grid-column:1/-1;flex-direction:row;align-items:center;gap:12px}
+  .case-card:first-child h2{margin:0}
+  .case-diagram,.chord-review-crop-wrap{min-height:92px}
+  .chord-review-crop{max-height:92px}
+}
+
+/* ---- repeats in library: until the review queue replaces it ---- */
+#shapes{padding:12px clamp(12px,2vw,24px)}
+.shapes-workspace{max-width:none}
+.shapes-workspace .shapes-head>div:first-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.shape-filter-help{display:none}
+.shapes-workspace .shape-filter-chips button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.shapes-workspace .shape-result-card .shape-result-open{border-color:transparent}
+
+/* ---- finish song ---- */
+#review.finish>*{max-width:920px}
+.finish-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:20px}
+.finish-head h1{margin:0;font:500 28px/1.2 var(--font-display)}
+.finish-summary{margin:2px 0 0;color:var(--muted)}
+.song-status-control{display:grid;gap:3px;color:var(--muted);font-size:13px}
+.finish-step{padding:18px 0;border-top:1px solid var(--border)}
+.finish-step h2{margin:0 0 10px;font-size:16px;font-weight:600}
+#verificationChordProgress{min-height:36px;margin-bottom:12px}
+#reviewFlags{max-height:280px;overflow:auto}
+.finish .rev-row{gap:6px 10px;margin:0;padding:6px 2px;border:0;border-bottom:1px solid var(--border);border-radius:0;background:transparent}
+.finish .rev-row :is(span,code):not(.rnm){font-size:12px}
+.finish .rev-row button{min-height:30px;padding:3px 8px;font-size:13px}
+.finish .review-message:empty{display:none}
+.finish .review-flags-title{text-transform:none;letter-spacing:0;font-size:13px}
+.finish .review-controls{padding:0;border:0;background:transparent}
+.finish .review-table{margin-bottom:12px;background:transparent}
+.finish .review-table :is(th,td){padding:9px 8px;border:0;border-bottom:1px solid var(--border);font-size:13px;vertical-align:middle}
+.finish .review-table thead th{color:var(--muted);font-weight:500}
+.finish .review-actions button{margin:0}
+@container (max-width:600px){
+  .finish .review-table{min-width:0}
+  .finish .review-table thead{display:none}
+  .finish .review-table tr{display:grid;grid-template-columns:1fr auto;padding:8px 0;border-bottom:1px solid var(--border)}
+  .finish .review-table :is(th,td){padding:3px 0;border:0}
+  .finish .review-table td:nth-child(n+3):nth-child(-n+4){color:var(--muted)}
+  .finish .review-actions{grid-column:1/-1}
+}

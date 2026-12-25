@@ -204,6 +204,8 @@ function shapeWriteBlockReason() {
     if (typeof chordEditorHasDraft === "function" && chordEditorHasDraft())
       return "Apply or discard the open chord editor draft first.";
   } catch (_error) { return "Close the open chord editor before changing library files."; }
+  if (typeof hasDictDraft === "function" && hasDictDraft())
+    return "Apply or cancel the open Dictionary edits first.";
   if (typeof state !== "undefined" && state?.dirty)
     return "Save or discard the current song’s unsaved changes first.";
   return "";
@@ -999,17 +1001,15 @@ function shapeWritesAvailable(files) {
   return !shapeWriteBlockReason();
 }
 
-function refreshedShapeStateMessage(result) {
-  return result === false || result?.ok === false || result?.stale
-    ? " The library changed, but the open song could not be refreshed; reload it before editing." : "";
-}
-
+// Reconcile the sidebar and the open song; returns a warning to append, or "".
 async function refreshAfterShapesWrite(files) {
-  if (typeof refreshAfterShapeWrite !== "function") return "";
-  try { return refreshedShapeStateMessage(await refreshAfterShapeWrite(files || [])); }
-  catch (_error) {
+  if (typeof LibraryState !== "object") return "";
+  const { current, metadata } = await LibraryState.changed(files);
+  if (current === "conflict")
+    return " The open song changed on disk; your unsaved edits were kept, so it was not reloaded.";
+  if (current === "failed")
     return " The library changed, but the open song could not be refreshed; reload it before editing.";
-  }
+  return metadata ? "" : " Song list counts could not be refreshed.";
 }
 
 async function reloadShapesAfterWrite(groupId) {

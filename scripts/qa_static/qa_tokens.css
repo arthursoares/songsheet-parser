@@ -1,18 +1,24 @@
 /* Shared Songsheet QA theme. Harmony HTML exports include this rule. */
 :root{
   color-scheme:dark;
-  --bg:#0f1115; --bg-deep:#0c0e12; --panel:#171a21; --panel-2:#1e222b;
-  --field:#11141b; --border:#2a2f3a; --border-2:#48515f;
-  --text:#e6e8ee; --muted:#9aa3b2; --accent:#6ea8fe; --accent-ink:#06132b;
-  --warn:#e3b341; --warn-bg:#2a2113;
-  --diagram-line:#8a93a3; --diagram-mark:#c7ccd6;
-  --sel:#2d3b5a; --chip:#222836;
-  --ok-bg:#10271a; --ok:#3fb950; --bad-bg:#2b1416; --bad:#f85149;
-  --note:#7fb3a0; --civ:#9d8df1; --iv:#c8a26b; --paper:#fff;
-  /* Harmony tab function colors (ported from the harmonic-analysis prototype) */
-  --fn-tonic:#3fb950; --fn-subdominant:#6ea8fe; --fn-dominant:#f0883e;
-  --fn-secondary:#9d8df1; --fn-passing:#5bb3a6; --fn-chromatic:#8a93a3;
-  --fn-chrombass:#c8a26b;
+  --font-ui:"Avenir Next","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --font-display:Futura,"Avenir Next","Century Gothic","Segoe UI",system-ui,sans-serif;
+  /* Ink, ivory, and one red. Ivory marks what you can act on or have selected;
+     red is kept for what needs a decision. */
+  --bg:#12110f; --bg-deep:#0c0b0a; --panel:#1b1917; --panel-2:#26231f;
+  --field:#131210; --border:#34302a; --border-2:#544d44;
+  --text:#f0ebe0; --muted:#b5ada0; --accent:#f2e6cc; --accent-ink:#1a1712;
+  --warn:#e8b64c; --warn-bg:#2d2412;
+  --diagram-line:#8d8578; --diagram-mark:#d6cebf;
+  --diagram-diff:#ff8a78; --diagram-diff-bg:#46221d;
+  --sel:#3a342a; --chip:#24211d;
+  --ok-bg:#16281a; --ok:#63cf78; --bad-bg:#371915; --bad:#ff8a78;
+  --note:#8fc0ad; --civ:#c0b2f5; --iv:#d9b57d; --paper:#fff;
+  --control-border:#8f8677;
+  /* Harmony tab function colors */
+  --fn-tonic:#63cf78; --fn-subdominant:#7db2ff; --fn-dominant:#ff9d52;
+  --fn-secondary:#c0b2f5; --fn-passing:#6cc4b6; --fn-chromatic:#b5ada0;
+  --fn-chrombass:#d9b57d;
 }
 
 *,*::before,*::after{box-sizing:border-box}

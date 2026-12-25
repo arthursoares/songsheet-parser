@@ -136,19 +136,13 @@ function renderChordReview(focus = false) {
   const voicing = entry.voicing ? parseVoicing(entry.voicing) : [];
   renderChordSuggestions($("chordReviewSuggestions"), voicing, (name) => {
     if (!window.ChordNaming.validateName(name).valid) return;
-    if ($("editor").classList.contains("editor-inline")) {
-      $("edName").value = name;
-      $("edName").dispatchEvent(new Event("input"));
-      return;
+    // Leave focus where it is: a repeated Enter must not reach Apply & review.
+    if (!$("editor").classList.contains("editor-inline")) {
+      openEditor(selection.si, selection.bi, selection.ei, false, false);
     }
-    if (entry.chord === name && chordReviewStatus(entry) === "reviewed") return;
-    pushUndo();
-    entry.chord = name;
-    setChordReviewStatus(entry, "reviewed");
-    markDirty();
-    renderBars();
-    syncChordChip(selection, true);
-    $("chordReviewMessage").textContent = "Chord name applied and chord reviewed.";
+    if (fillActiveChordName(name)) {
+      $("chordReviewMessage").textContent = `Filled in ${name}. Apply it, or mark the chord reviewed, to keep it.`;
+    }
   });
   $("chordReviewProposed").textContent = entry.voicing_printed || "";
   $("chordReviewAccept").disabled = !entry.voicing_printed || (entry.voicing || "") === entry.voicing_printed;
@@ -219,7 +213,7 @@ function decideChordReview(action, advance = true) {
     return;
   }
   if ($("editor").classList.contains("editor-inline")) {
-    if (action === "keep" && chordEditorHasDraft()) return submitActiveChord({ advance });
+    if (action === "keep" && chordEditorHasDraft()) return submitActiveChord({ advance, review: true });
     if (!confirmChordDraftDiscard(() => {
       const current = activeChordSelection();
       if (state.activeView === "chordReview" && current && chordAt(current) === entry) {
@@ -276,7 +270,8 @@ async function finishChordReview() {
   const doc = state.doc;
   button.disabled = true;
   try {
-    if ($("editor").classList.contains("editor-inline") && chordEditorHasDraft() && !submitActiveChord()) return;
+    if ($("editor").classList.contains("editor-inline") && chordEditorHasDraft() &&
+        !submitActiveChord({ review: false })) return;
     if (doc.document?.status !== "done") {
       pushUndo();
       doc.document ??= {};

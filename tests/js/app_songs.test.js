@@ -732,3 +732,170 @@ test("confirmDiscard and save respect unapplied JSON edits via guarded hooks", a
     "state", "albums", "$", "confirm", "hasUnappliedJsonEdits", "jsonApply", "api",
   ]) delete global[name];
 });
+
+function installLibraryHarness() {
+  const h = installLoadHarness();
+  h.elements.songSel.options = [{ value: "first.json", textContent: "old" }];
+  Object.assign(global.state, {
+    album: "album", file: "first.json", activeView: "shapes", songRevision: "old",
+    doc: { songs: [{ title: "First" }] },
+  });
+  h.requests = [];
+  h.metadata = async () => [{ album: "album", songs: [{ file: "first.json", status: "done", audited: true, print_diffs: 2 }] }];
+  global.api = async (path) => {
+    h.requests.push(path);
+    if (path === "/api/albums") return h.metadata();
+    return { document: { status: "done" }, songs: [{ title: "Reloaded" }] };
+  };
+  return h;
+}
+
+test("LibraryState.changed refreshes counts and reloads only an affected clean song", async () => {
+  const h = installLibraryHarness();
+  try {
+    let result = await SongsUI.LibraryState.changed([{ album: "album", file: "second.json" }]);
+    assert.deepEqual(result, { ok: true, metadata: true, current: "unaffected" });
+    assert.deepEqual(h.requests, ["/api/albums"]);
+    assert.equal(global.albums[0].songs[0].print_diffs, 2);
+    assert.match(h.elements.songSel.options[0].textContent, /✓.*first\.json/);
+    assert.equal(global.state.doc.songs[0].title, "First");
+
+    result = await SongsUI.LibraryState.changed([{ album: "album", file: "first.json" }]);
+    assert.equal(result.current, "reloaded");
+    assert.equal(global.state.doc.songs[0].title, "Reloaded");
+    assert.equal(global.state.activeView, "shapes");
+    assert.equal((await SongsUI.LibraryState.changed()).current, "reloaded"); // Unknown scope.
+    assert.equal((await SongsUI.LibraryState.changed([])).current, "unaffected");
+  } finally { removeLoadHarness(); }
+});
+
+test("LibraryState.changed keeps unsaved edits and drafts, and leaves the revision guard armed", async () => {
+  const h = installLibraryHarness();
+  const files = [{ album: "album", file: "first.json" }];
+  const doc = global.state.doc;
+  try {
+    global.state.dirty = true;
+    global.state.savedSnapshot = "loaded";
+    assert.deepEqual(await SongsUI.LibraryState.changed(files), { ok: false, metadata: true, current: "conflict" });
+    assert.equal(global.state.savedSnapshot, null); // Undo cannot claim to match the disk.
+    global.state.dirty = false;
+    global.hasDictDraft = () => true;
+    assert.equal((await SongsUI.LibraryState.changed(files)).current, "conflict");
+    assert.equal(global.state.doc, doc);
+    assert.equal(global.state.songRevision, "old");
+    assert.match(h.elements.saveStatus.textContent, /Changed on disk/);
+    assert.equal(h.requests.some((path) => path.startsWith("/api/song/")), false);
+  } finally { delete global.hasDictDraft; removeLoadHarness(); }
+});
+
+test("an older metadata response cannot replace a newer one, and failures keep the list", async () => {
+  const h = installLibraryHarness();
+  try {
+    const older = deferred(), newer = deferred(), queue = [older, newer];
+    h.metadata = () => queue.shift().promise;
+    const first = SongsUI.LibraryState.changed([]), second = SongsUI.LibraryState.changed([]);
+    const list = (diffs) => [{ album: "album", songs: [{ file: "first.json", print_diffs: diffs }] }];
+    newer.resolve(list(1));
+    await second;
+    older.resolve(list(9));
+    await first;
+    assert.equal(global.albums[0].songs[0].print_diffs, 1);
+    h.metadata = async () => { throw new Error("offline"); };
+    assert.deepEqual(await SongsUI.LibraryState.changed([]), { ok: false, metadata: false, current: "unaffected" });
+    assert.equal(global.albums[0].songs[0].print_diffs, 1);
+  } finally { removeLoadHarness(); }
+});
+
+test("save applies Dictionary drafts once and blocks when they are invalid", async () => {
+  const elements = { saveBtn: {}, saveStatus: { textContent: "", style: {} } };
+  global.state = { doc: { songs: [{}] }, album: "a", file: "s", dirty: false, activeView: "dict" };
+  global.albums = [];
+  global.$ = (id) => elements[id];
+  let draft = true, result = { ok: false, error: "bad name" }, posts = 0;
+  global.hasDictDraft = () => draft;
+  global.applyDictDrafts = () => { if (result.ok) draft = false; return result; };
+  global.api = async () => { posts++; return { ok: true }; };
+  try {
+    assert.equal((await SongsUI.save()).blocked, true);
+    assert.match(elements.saveStatus.textContent, /bad name/);
+    assert.equal(posts, 0);
+    result = { ok: true };
+    assert.equal((await SongsUI.save()).ok, true);
+    assert.equal(posts, 1);
+  } finally {
+    for (const name of ["state", "albums", "$", "api", "hasDictDraft", "applyDictDrafts"]) delete global[name];
+  }
+});
+
+test("choosing a song keeps the review queue open, stays guarded, and waits for a queue write", async () => {
+  const { elements } = installLoadHarness();
+  const settle = () => new Promise((done) => setImmediate(done));
+  const requests = [], toasts = [];
+  let busy = false, allow = true;
+  Object.assign(global.state, { album: "album", file: "first.json", activeView: "queue" });
+  global.window.ReviewQueue = { busy: () => busy };
+  global.showToast = (message) => toasts.push(message);
+  global.confirm = () => allow;
+  global.api = async (path) => { requests.push(path); return { document: {}, songs: [{ title: path }] }; };
+  try {
+    SongsUI.selectSong("second.json");
+    await settle();
+    assert.equal(global.state.file, "second.json");
+    assert.equal(global.state.activeView, "queue");
+
+    busy = true;
+    SongsUI.selectSong("first.json");
+    SongsUI.stepSong(1); // The N / P shortcuts take the same path.
+    await settle();
+    assert.equal(global.state.file, "second.json");
+    assert.equal(elements.songSel.value, "second.json");
+    assert.equal(requests.length, 1);
+    assert.match(toasts[0], /pending review decision/);
+    busy = false;
+
+    global.state.dirty = true;
+    allow = false;
+    SongsUI.selectSong("first.json");
+    await settle();
+    assert.equal(global.state.file, "second.json");
+    assert.equal(global.state.dirty, true);
+    allow = true;
+    SongsUI.selectSong("first.json");
+    await settle();
+    assert.equal(global.state.file, "first.json");
+    assert.equal(global.state.activeView, "queue");
+
+    global.state.activeView = "lyrics"; // Other views still open the chart.
+    SongsUI.selectSong("second.json");
+    await settle();
+    assert.equal(global.state.activeView, "bars");
+  } finally {
+    delete global.showToast; delete global.confirm;
+    removeLoadHarness();
+  }
+});
+
+test("a song that fails to load from the queue shows Retry in Bars, and Retry returns to the queue", async () => {
+  for (const failure of [async () => { throw new Error("offline"); }, async () => ({ error: "offline" })]) {
+    const { elements } = installLoadHarness();
+    let retry;
+    elements.retrySong = { addEventListener: (_type, run) => { retry = run; } };
+    elements.songSel.value = "second.json";
+    Object.assign(global.state, { album: "album", file: "first.json", activeView: "queue", dirty: true, songRevision: "old" });
+    try {
+      global.api = failure;
+      await SongsUI.loadSong({ view: "queue" });
+      assert.equal(global.state.activeView, "bars");
+      assert.match(elements.bars.innerHTML, /Could not load this song: offline.*retrySong/);
+      assert.equal(global.state.doc, null); // Nothing stale is left to edit or save.
+      assert.equal(global.state.songRevision, null);
+      assert.equal(global.state.dirty, false);
+
+      global.api = async () => ({ document: {}, songs: [{ title: "Second" }] });
+      await retry();
+      assert.equal(global.state.activeView, "queue");
+      assert.equal(global.state.file, "second.json");
+      assert.equal(global.state.doc.songs[0].title, "Second");
+    } finally { removeLoadHarness(); }
+  }
+});

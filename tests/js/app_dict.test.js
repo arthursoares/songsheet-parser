@@ -4,7 +4,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const vm = require("node:vm");
 
-function createDictHarness({ initialDoc } = {}) {
+function createDictHarness({ initialDoc, dialog = false } = {}) {
   const byId = new Map();
   let undoCount = 0;
   let dirtyCount = 0;
@@ -66,7 +66,7 @@ function createDictHarness({ initialDoc } = {}) {
           this._sortButtons = btns;
         }
         if (this.className.startsWith("dmergebar")) {
-          for (const id of ["dMergeBtn", "dClearSel", "dMergeForm", "dMergeName", "dMergeVoicing", "dMergeApply", "dMergeCancel", "dMergeErr"]) {
+          for (const id of ["dMergeBtn", "dClearSel", "dMergeForm", "dMergeName", "dMergeVoicing", "dMergeApply", "dMergeCancel", "dMergeErr", "dMergeUseSelection"]) {
             const node = makeElement(id.includes("Name") || id.includes("Voicing") ? "input" : "div");
             node.id = id;
             byId.set(id, node);
@@ -95,6 +95,7 @@ function createDictHarness({ initialDoc } = {}) {
           this._bySelector.set(".derr", errEl);
           this._bySelector.set(".apply", applyBtn);
           this._bySelector.set(".cancel", cancelBtn);
+          fbEl._bySelector.set(".fb-text", makeElement("input"));
           this._bySelector.set(".dFb", fbEl);
           this._bySelector.set(".dsuggest", sugEl);
         }
@@ -137,6 +138,15 @@ function createDictHarness({ initialDoc } = {}) {
   };
 
   let fbVoicing = ["x", "x", "x", "x", "x", "x"];
+  let fbText = null;
+  if (dialog) {
+    for (const id of ["unsavedDialog", "unsavedMessage", "unsavedApply", "unsavedDiscard", "unsavedCancel", "unsavedError"]) {
+      byId.set(id, makeElement());
+    }
+    const node = byId.get("unsavedDialog");
+    node.showModal = () => { node.open = true; };
+    node.close = () => { node.open = false; };
+  }
   const windowObj = {
     ChordDiagram: { svg: () => "<svg/>" },
     ChordNaming: {
@@ -145,14 +155,19 @@ function createDictHarness({ initialDoc } = {}) {
       suggestNames: () => [{ name: "C" }],
       pcNotes: () => [],
     },
-    Fretboard: () => ({
-      set: (v) => { fbVoicing = v.slice(); },
-      get: () => fbVoicing.slice(),
-    }),
+    Fretboard: (container) => {
+      const text = fbText = container.querySelector(".fb-text");
+      let strings = [];
+      return {
+        set: (v) => { strings = fbVoicing = v.slice(); text.value = v.join(","); },
+        get: () => (text === fbText ? fbVoicing : strings).slice(),
+      };
+    },
   };
 
   const context = vm.createContext({
     state,
+    confirm: () => true, // Hosts without <dialog>: the discard is confirmed.
     window: windowObj,
     $: (id) => byId.get(id) || null,
     song: () => state.doc.songs[0],
@@ -171,7 +186,7 @@ function createDictHarness({ initialDoc } = {}) {
     },
   });
 
-  for (const file of ["chord_dictionary.js", "app_bars.js", "app_dict.js"]) {
+  for (const file of ["chord_dictionary.js", "app_interactions.js", "app_bars.js", "app_dict.js"]) {
     const src = readFileSync(join(__dirname, "../../scripts/qa_static", file), "utf8");
     vm.runInContext(src, context, { filename: file });
   }
@@ -196,7 +211,12 @@ function createDictHarness({ initialDoc } = {}) {
     rowFor,
     sortButtons,
     renderDict: () => context.renderDict(),
-    setEditorFretboard: (v) => { fbVoicing = v; },
+    setEditorFretboard: (v) => { fbVoicing = v; fbText.value = v.join(","); },
+    fretboardText: () => fbText,
+    context,
+    guard: windowObj.DraftGuard,
+    editor: () => rows().flatMap((row) => row.children).find((node) => node.className === "dedit"),
+    conflict: () => dictRoot.children.find((node) => node.className === "dict-draft-conflict"),
     undoCount: () => undoCount,
     dirtyCount: () => dirtyCount,
     renderBarsCalls: () => renderBarsCalls,
@@ -419,3 +439,308 @@ test("conflicting prints are visible and uniform print apply leaves unaudited oc
   assert.equal(initialDoc.songs[0].sections[0].bars[0][2].voicing, c.voicing);
   assert.match(app.root.children.find((node) => node.role === "status").textContent, /1 occurrences; 2 unprinted unchanged.*Undo/);
 });
+
+const C_OPEN = ["C", "x,3,2,0,1,0"];
+function openGroup(app, group = C_OPEN) {
+  app.rowFor(...group).querySelector(".dhead").click();
+  return app.editor();
+}
+
+test("a single-group draft survives re-renders, sorting, filters and search", () => {
+  const app = createDictHarness();
+  assert.equal(app.guard.hasDraft(), false);
+  openGroup(app);
+  assert.equal(app.guard.hasDraft(), false); // Opening an editor is not a draft.
+  app.editor().querySelector(".dName").value = "Cmaj7";
+  app.setEditorFretboard(["x", 3, 2, 0, 0, 0]);
+  app.fretboardText().value = "x,3,2,0"; // Half-typed fretboard text.
+  assert.equal(app.guard.hasDraft(), true);
+  app.sortButtons()[1].click();
+  const filters = () => app.root.children.find((node) => node.className === "dict-filters").children;
+  filters().find((node) => node.textContent === "Mismatches").click();
+  filters().find((node) => node.className === "dict-search").input("zzz");
+  app.renderDict();
+  assert.equal(app.rows().length, 1); // The edited group stays despite both filters.
+  assert.equal(app.editor().querySelector(".dName").value, "Cmaj7");
+  assert.equal(app.fretboardText().value, "x,3,2,0");
+  assert.equal(app.dirtyCount(), 0);
+  app.editor().querySelector(".cancel").click();
+  assert.equal(app.guard.hasDraft(), false);
+  assert.equal(app.rows().length, 0);
+});
+
+test("DraftGuard holds navigation for Cancel, Discard and Apply", async () => {
+  const app = createDictHarness({ dialog: true });
+  let resumed = 0;
+  const leave = () => app.guard.confirmLeave(() => resumed++);
+  assert.equal(leave(), true);
+  openGroup(app).querySelector(".dName").value = "Cmaj7";
+  assert.equal(leave(), false);
+  app.get("unsavedCancel").onclick();
+  assert.equal(resumed, 0);
+  assert.equal(app.editor().querySelector(".dName").value, "Cmaj7");
+
+  leave();
+  app.get("unsavedDiscard").onclick();
+  assert.equal(resumed, 1);
+  assert.equal(app.guard.hasDraft(), false);
+  assert.equal(app.undoCount(), 0);
+
+  openGroup(app).querySelector(".dName").value = "bad chord";
+  leave();
+  await app.get("unsavedApply").onclick();
+  assert.equal(resumed, 1);
+  assert.match(app.get("unsavedError").textContent, /Not a valid ChordMark chord/);
+  app.get("unsavedCancel").onclick();
+  app.editor().querySelector(".dName").value = "Cmaj7";
+  leave();
+  await app.get("unsavedApply").onclick();
+  assert.equal(resumed, 2);
+  const entry = app.state.doc.songs[0].sections[0].bars[0][0];
+  assert.equal(entry.chord, "Cmaj7");
+  assert.equal(entry.observation_id, "obs-c1");
+  assert.equal(entry.voicing_printed, "x,3,5,5,5,3");
+  assert.equal(entry.chord_review, undefined); // Applying never approves.
+  assert.equal(app.undoCount(), 1);
+});
+
+test("switching or closing a dirty group editor asks first and honours the original click", () => {
+  const app = createDictHarness({ dialog: true });
+  openGroup(app).querySelector(".dName").value = "Cmaj7";
+  app.rowFor("Am", "x,0,2,2,1,0").querySelector(".dhead").click();
+  assert.equal(app.state.dictEdit, "C x,3,2,0,1,0");
+  app.get("unsavedDiscard").onclick();
+  assert.equal(app.state.dictEdit, "Am x,0,2,2,1,0");
+  app.editor().querySelector(".dName").value = "Am7";
+  app.rowFor("Am", "x,0,2,2,1,0").querySelector(".dhead").click();
+  app.get("unsavedDiscard").onclick();
+  assert.equal(app.state.dictEdit, null); // Closing stays closed after the dialog.
+});
+
+test("a merge draft guards deselection and Clear", () => {
+  const app = createDictHarness({ dialog: true });
+  app.rowFor(...C_OPEN).querySelector("[data-sel]").click();
+  app.rowFor("C", "x,3,5,5,5,3").querySelector("[data-sel]").click();
+  app.get("dMergeBtn").click();
+  assert.equal(app.guard.hasDraft(), false);
+  app.get("dMergeName").input("Cmaj7");
+  const box = app.rowFor(...C_OPEN).querySelector("[data-sel]");
+  box.click();
+  assert.equal(app.get("unsavedDialog").open, true);
+  assert.equal(box.checked, true);
+  app.get("unsavedCancel").onclick();
+  assert.equal(app.state.dictSel.size, 2);
+  app.get("dClearSel").click();
+  app.get("unsavedCancel").onclick();
+  assert.equal(app.get("dMergeName").value, "Cmaj7");
+  app.get("dClearSel").click();
+  app.get("unsavedDiscard").onclick();
+  assert.equal(app.state.dictSel.size, 0);
+  assert.equal(app.guard.hasDraft(), false);
+});
+
+test("drafts whose groups vanish stay readable, block apply and are explicitly discarded", () => {
+  const app = createDictHarness({ dialog: true });
+  openGroup(app).querySelector(".dName").value = "Cmaj7";
+  const entry = app.state.doc.songs[0].sections[0].bars[0][0];
+  entry.chord = "D"; // For example Undo or a JSON edit.
+  app.renderDict();
+  assert.match(app.conflict().children[1].textContent, /Cmaj7 x,3,2,0,1,0/);
+  assert.equal(app.guard.hasDraft(), true);
+  assert.equal(app.context.applyDictDrafts().ok, false);
+  assert.equal(app.undoCount(), 0);
+  entry.chord = "C"; // Redo brings the group and its editor back.
+  app.renderDict();
+  assert.equal(app.editor().querySelector(".dName").value, "Cmaj7");
+  entry.chord = "D";
+  app.renderDict();
+  app.conflict().children[2].click();
+  assert.equal(app.guard.hasDraft(), false);
+  assert.equal(app.conflict(), undefined);
+});
+
+test("group apply validates pending fretboard text and reports an unsaved change", () => {
+  const app = createDictHarness();
+  openGroup(app);
+  app.fretboardText().value = "x,3,2";
+  app.editor().querySelector(".apply").click();
+  assert.match(app.editor().querySelector(".derr").textContent, /Invalid voicing/);
+  assert.equal(app.undoCount(), 0);
+  app.fretboardText().value = "x,3,2,0,0,0";
+  app.editor().querySelector(".apply").click();
+  assert.equal(app.state.doc.songs[0].sections[0].bars[0][0].voicing, "x,3,2,0,0,0");
+  assert.match(app.root.children.find((node) => node.role === "status").textContent, /Not saved to disk/);
+});
+
+test("loading another song drops Dictionary drafts", () => {
+  const app = createDictHarness();
+  openGroup(app).querySelector(".dName").value = "Cmaj7";
+  app.context.resetDictDrafts();
+  app.renderDict();
+  assert.equal(app.guard.hasDraft(), false);
+  assert.equal(app.editor(), undefined);
+});
+
+test("real undo and redo keep Dictionary single and merge drafts", () => {
+  const app = createDictHarness();
+  const { context } = app;
+  context.document.getElementById = (id) => app.get(id) || null;
+  context.injectedState = app.state;
+  vm.runInContext(readFileSync(join(__dirname, "../../scripts/qa_static/app_core.js"), "utf8") +
+    "\nstate = injectedState;", context);
+  for (const name of ["notesFor", "intervalsFor", "chordIvalsFor"]) context[name] = () => "";
+  context.rerenderAll = () => context.renderDict(); // The Dictionary branch of rerenderAll.
+  const first = () => app.state.doc.songs[0].sections[0].bars[0][0];
+  const am = () => app.state.doc.songs[0].sections[0].bars[1][1];
+
+  context.pushUndo();
+  am().chord = "Am7"; // An unrelated edit.
+  context.renderDict();
+  openGroup(app).querySelector(".dName").value = "Cmaj7";
+  context.undo();
+  assert.equal(am().chord, "Am");
+  assert.equal(app.editor().querySelector(".dName").value, "Cmaj7");
+  context.redo();
+  assert.equal(am().chord, "Am7");
+  assert.equal(app.editor().querySelector(".dName").value, "Cmaj7");
+  app.editor().querySelector(".cancel").click();
+
+  // Redo renames the edited group away; undo brings it back.
+  context.pushUndo();
+  first().chord = "D";
+  context.undo();
+  openGroup(app).querySelector(".dName").value = "C6";
+  context.redo();
+  assert.match(app.conflict().children[1].textContent, /C6/);
+  assert.equal(app.guard.hasDraft(), true);
+  context.undo();
+  assert.equal(app.editor().querySelector(".dName").value, "C6");
+  app.editor().querySelector(".cancel").click();
+
+  app.rowFor(...C_OPEN).querySelector("[data-sel]").click();
+  app.rowFor("C", "x,3,5,5,5,3").querySelector("[data-sel]").click();
+  app.get("dMergeBtn").click();
+  app.get("dMergeName").input("Cadd9");
+  context.undo();
+  assert.equal(app.get("dMergeName").value, "Cadd9");
+  context.redo();
+  assert.equal(app.get("dMergeName").value, "Cadd9");
+  assert.equal(first().chord_review, undefined);
+});
+
+function openMergeOfThree(options) {
+  const app = createDictHarness(options);
+  const doc = app.state.doc.songs[0].sections[0].bars;
+  const select = (...group) => app.rowFor(...group).querySelector("[data-sel]").click();
+  for (const group of [C_OPEN, ["C", "x,3,5,5,5,3"], ["Am", "x,0,2,2,1,0"]]) select(...group);
+  app.get("dMergeBtn").click();
+  return { app, select, am: doc[1][1], g7: doc[1][0] };
+}
+
+test("a merge draft cannot apply after history removes one of its groups", () => {
+  const { app, select, am } = openMergeOfThree();
+  app.get("dMergeName").input("Cadd9");
+  am.chord = "Am7"; // Undo or redo renamed a selected group.
+  app.renderDict();
+  assert.equal(app.state.dictSel.size, 2); // Still enough groups to look valid.
+  assert.match(app.get("dMergeErr").textContent, /selection changed.*Missing: Am x,0,2,2,1,0/);
+  const before = JSON.stringify(app.state.doc);
+  app.get("dMergeApply").click();
+  assert.equal(app.context.applyDictDrafts().ok, false);
+  app.get("dMergeName").input("C6"); // Typing must not clear the conflict.
+  assert.match(app.get("dMergeErr").textContent, /selection changed/);
+
+  select("G7", "3,2,0,0,0,1"); // Same size as drafted, different groups.
+  assert.equal(app.state.dictSel.size, 3);
+  assert.match(app.get("dMergeErr").textContent, /Added: G7/);
+  app.get("dMergeApply").click();
+  assert.equal(JSON.stringify(app.state.doc), before);
+  assert.equal(app.undoCount(), 0);
+  assert.equal(app.get("dMergeName").value, "C6");
+
+  // Restoring the exact groups makes the draft valid again.
+  select("G7", "3,2,0,0,0,1");
+  am.chord = "Am";
+  app.renderDict();
+  select("Am", "x,0,2,2,1,0");
+  assert.equal(app.get("dMergeErr").textContent, "");
+  app.get("dMergeApply").click();
+  assert.equal(am.chord, "C6");
+  assert.equal(app.undoCount(), 1);
+});
+
+test("a changed merge selection applies only after it is explicitly accepted", () => {
+  const { app, select, am, g7 } = openMergeOfThree();
+  app.get("dMergeName").input("C6");
+  am.chord = "Am7";
+  app.renderDict();
+  select("G7", "3,2,0,0,0,1");
+  app.get("dMergeUseSelection").click();
+  assert.equal(app.get("dMergeErr").textContent, "");
+  app.get("dMergeApply").click();
+  assert.equal(g7.chord, "C6");
+  assert.equal(am.chord, "Am7");
+});
+
+test("an open merge form is protected before typing, and a live edit is caught without a render", () => {
+  const { app, am } = openMergeOfThree();
+  am.chord = "Am7"; // No render yet: the stale key is still selected.
+  app.get("dMergeApply").click();
+  assert.equal(app.undoCount(), 0);
+  assert.match(app.get("dMergeErr").textContent, /Missing: Am/);
+});
+
+test("reselecting after a merge drops below two groups keeps the typed values", () => {
+  const { app, select, am } = openMergeOfThree();
+  const bars = app.state.doc.songs[0].sections[0].bars;
+  app.get("dMergeName").input("C6");
+  am.chord = "Am7"; bars[0][0].chord = "D"; bars[0][1].chord = "D";
+  app.renderDict();
+  assert.equal(app.state.dictSel.size, 0);
+  assert.match(app.conflict().children[0].textContent, /Reselect/);
+  select("G7", "3,2,0,0,0,1");
+  assert.equal(app.guard.hasDraft(), true);
+  select("Am7", "x,0,2,2,1,0");
+  assert.equal(app.get("dMergeName").value, "C6");
+  assert.match(app.get("dMergeErr").textContent, /selection changed/);
+  app.get("dMergeCancel").click();
+  assert.equal(app.guard.hasDraft(), false);
+});
+
+for (const [change, entry, count] of [
+  ["removes", ([[first]]) => { first.chord = "D"; }, 0],
+  ["shrinks", ([[first]]) => { first.chord = "D"; }, 1],
+  ["grows", ([, [, am]]) => { Object.assign(am, { chord: "C", voicing: "x,3,2,0,1,0" }); }, 2],
+]) {
+  test(`a Bars edit that ${change} the edited group blocks the group edit and keeps its draft`, async () => {
+    const app = createDictHarness({ dialog: true });
+    const bars = app.state.doc.songs[0].sections[0].bars;
+    if (change === "shrinks") bars[1].push({ chord: "C", voicing: "x,3,2,0,1,0" });
+    app.renderDict();
+    openGroup(app).querySelector(".dName").value = "Cmaj7";
+    let draft = true, resumed = 0;
+    app.context.barsHasDraft = () => draft;
+    app.context.barsSubmit = () => { entry(bars); draft = false; return true; };
+    vm.runInContext("chordEditorHasDraft = barsHasDraft; submitActiveChord = barsSubmit;", app.context);
+
+    // Single-group guard: the Bars draft settles inside applyDictEdit itself.
+    app.context.confirmDictEditDiscard(() => resumed++);
+    await app.get("unsavedApply").onclick();
+    assert.equal(draft, false);
+    assert.equal(resumed, 0);
+    assert.equal(app.get("unsavedDialog").open, true);
+    assert.match(app.get("unsavedError").textContent, count ? new RegExp(`now has ${count} `) : /no longer exists/);
+    assert.equal(bars.flat().some((item) => item.chord === "Cmaj7"), false);
+    assert.equal(app.undoCount(), 0);
+    assert.equal(app.guard.hasDraft(), true);
+    if (!count) {
+      assert.match(app.conflict().children[1].textContent, /Cmaj7/);
+      return;
+    }
+    // The new count has been shown, so applying again is an informed choice.
+    assert.equal(app.editor().querySelector(".dName").value, "Cmaj7");
+    await app.get("unsavedApply").onclick();
+    assert.equal(bars.flat().filter((item) => item.chord === "Cmaj7").length, count);
+    assert.equal(resumed, 1);
+  });
+}

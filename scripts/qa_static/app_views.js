@@ -2,7 +2,7 @@
 // (CodeMirror) views.
 function showView(which, resume) {
   const retry = resume || (() => showView(which));
-  if (!state.doc && which !== "shapes") which = "bars";
+  if (!state.doc && which !== "shapes" && which !== "queue") which = "bars";
   if (state.activeView === "lyrics" && which !== "lyrics" &&
       typeof confirmLyricDraftDiscard === "function" && !confirmLyricDraftDiscard(retry)) return false;
   if (state.activeView === "chordReview" && which !== "chordReview" &&
@@ -10,12 +10,15 @@ function showView(which, resume) {
     if (state.doc && !confirmChordDraftDiscard(retry)) return false;
     closeChordEditor();
   }
+  if (state.activeView === "dict" && which !== "dict" && typeof window !== "undefined" &&
+      window.DraftGuard?.confirmLeave?.(retry) === false) return false;
   if (state.activeView === "json" && which !== "json" && hasUnappliedJsonEdits()) {
     if (!confirmJsonDraftDiscard(retry)) return false;
     resetJsonEditorState();
   }
   const wasChordReview = state.activeView === "chordReview";
   const wasShapes = state.activeView === "shapes";
+  const queue = which === "queue", wasQueue = state.activeView === "queue";
   if (which === "shapes" && !wasShapes) state.lastSongView = state.activeView;
   const shapes = which === "shapes";
   const reviewing = which === "chordReview";
@@ -24,17 +27,15 @@ function showView(which, resume) {
   if (state.activeView === "harmony" && which !== "harmony" &&
       typeof hmStopPlayback === "function") hmStopPlayback();
   if (state.activeView === "preview" && which !== "preview") setPreviewSnapshot(null);
+  if (wasQueue && !queue) window.ReviewQueue?.leave?.(which);
   state.activeView = which;
+  state.phoneScan = false;
   if (typeof hmSyncBackLink === "function") hmSyncBackLink();
   if ($("barsDisplay")) $("barsDisplay").hidden = which !== "bars";
   $("shapes")?.classList.toggle("hidden", !shapes);
-  for (const [id, active] of [["workspaceSongs", !shapes], ["workspaceShapes", shapes]]) {
-    const button = $(id);
-    button?.classList.toggle("active", active);
-    button?.setAttribute("aria-pressed", String(active));
-  }
   $("bars").classList.toggle("hidden", which !== "bars" && !reviewing);
   $("chordReview").classList.toggle("hidden", !reviewing);
+  $("reviewQueue")?.classList.toggle("hidden", !queue);
   $("chordReviewToggle").classList.toggle("active", reviewing);
   $("chordReviewToggle").setAttribute("aria-pressed", String(reviewing));
   $("chordReviewToggle").disabled = !state.doc || !state.doc.songs?.length;
@@ -46,18 +47,32 @@ function showView(which, resume) {
   $("harmony").classList.toggle("hidden", which !== "harmony");
   $("preview").classList.toggle("hidden", which !== "preview");
   $("json").classList.toggle("hidden", which !== "json");
-  for (const [label, view] of [
-    ["Bars", "bars"], ["Lyrics", "lyrics"], ["Review", "review"], ["Dict", "dict"],
-    ["Harmony", "harmony"], ["Preview", "preview"], ["Json", "json"],
+  const tabs = document.querySelectorAll?.(".viewtabs") || [];
+  for (const [id, view] of [
+    ["tabBars", "bars"], ["tabLyrics", "lyrics"],
+    ["tabQueue", "queue"], ["reviewStep", "chordReview"], ["tabDict", "dict"], ["workspaceShapes", "shapes"],
+    ["tabHarmony", "harmony"], ["tabPreview", "preview"],
+    ["tabReview", "review"], ["tabJson", "json"],
   ]) {
-    const tab = $(`tab${label}`);
+    const tab = $(id);
+    if (!tab) continue;
     tab.classList.toggle("active", which === view);
-    tab.setAttribute("aria-selected", String(which === view || (reviewing && view === "bars")));
-    tab.tabIndex = which === view || (reviewing && view === "bars") ? 0 : -1;
-    tab.disabled = !state.doc && view !== "bars";
+    tab.disabled = !state.doc && !["bars", "shapes", "queue"].includes(view);
+    if (["review", "json", "queue", "chordReview", "dict", "shapes"].includes(view)) {
+      if (which === view) tab.setAttribute("aria-current", "page"); else tab.removeAttribute?.("aria-current");
+      continue; // plain buttons, not tabs
+    }
+    tab.setAttribute("aria-selected", String(which === view));
+    tab.tabIndex = which === view ? 0 : -1;
   }
+  // A tab list always keeps one stop, even while another workspace is open.
+  tabs.forEach((group) => {
+    const items = [...group.querySelectorAll("button")];
+    if (!items.some((tab) => tab.tabIndex === 0)) (items.find((tab) => !tab.disabled) || items[0]).tabIndex = 0;
+  });
+  if (typeof Shell === "object") Shell.sync(which);
   if (typeof updateChordReviewEntryPoint === "function") updateChordReviewEntryPoint();
-  if (wasChordReview !== reviewing || wasShapes !== shapes) applyLayoutToggles();
+  if (typeof Shell === "object" || wasChordReview !== reviewing || wasShapes !== shapes || wasQueue !== queue) applyLayoutToggles();
   if (wasChordReview && !reviewing) syncChordChip(null);
   if (which === "lyrics") renderLyrics();
   if (which === "review") renderReview();
@@ -66,6 +81,7 @@ function showView(which, resume) {
   if (which === "preview") renderPreview();
   if (which === "json") renderJson();
   if (shapes) renderShapes();
+  if (queue) window.ReviewQueue?.show?.(!wasQueue);
 }
 
 async function openShapesForEntry(si, bi, ei) {

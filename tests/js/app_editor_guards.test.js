@@ -240,6 +240,7 @@ async function createAppHarness({
   confirmQueue = [],
   apiHandler = null,
   lyMode = "text",
+  dialog = false,
 } = {}) {
   const dom = createMockDom();
   const baseDoc = doc || {
@@ -379,6 +380,7 @@ async function createAppHarness({
   for (const filename of [
     "fretboard.js",
     "app_core.js",
+    ...(dialog ? ["app_interactions.js"] : []),
     "app_songs.js",
     "app_bars.js",
     "app_lyrics.js",
@@ -390,6 +392,11 @@ async function createAppHarness({
     vm.runInContext(code, context, { filename });
   }
 
+  if (dialog) {
+    const node = dom.get("unsavedDialog");
+    node.showModal = () => { node.open = true; };
+    node.close = () => { node.open = false; };
+  }
   await context.init();
   await context.loadSong();
 
@@ -1142,4 +1149,266 @@ test("Regression 11: unedited #edText syncs after lyric flush while explicit #ed
   assert.equal(saved2.songs[0].sections[0].bars[0][0].chord, "Cmaj7");
   assert.equal(saved2.songs[0].sections[0].bars[0][0].text, "custom");
   assert.equal(saved2.songs[0].sections[0].bars[0][1].text, "two");
+});
+
+test("Undo during an in-flight save cannot leave the reverted document marked clean", async () => {
+  let release, fail = false;
+  const base = { document: { status: "pending" }, songs: [{ title: "A", key: "C", sections: [{ bars: [[{ chord: "C" }]] }] }] };
+  const app = await createAppHarness({ doc: base, apiHandler: async (path, opts) => {
+    if (path === "/api/albums") return [{ album: "album-1", songs: [{ file: "01-a.json", status: "pending" }] }];
+    if (opts?.method !== "POST") return structuredClone(base);
+    await new Promise((done) => { release = done; });
+    return fail ? { ok: false, error: "conflict" } : { ok: true, revision: "rev-2" };
+  } });
+  const settle = () => new Promise((done) => setImmediate(done));
+  const edit = (name) => {
+    app.context.openEditor(0, 0, 0);
+    app.dom.get("edName").value = name;
+    app.dom.get("edApply").click();
+  };
+  const chord = () => app.state.doc.songs[0].sections[0].bars[0][0].chord;
+  const status = app.dom.get("saveStatus");
+
+  edit("Dm");
+  let saving = app.context.save();
+  app.context.undo();
+  assert.equal(chord(), "C");
+  assert.equal(app.state.dirty, true); // The disk is about to hold Dm.
+  release(); await saving; await settle();
+  assert.equal(app.state.dirty, true);
+  assert.equal(status.textContent, "Unsaved changes");
+  assert.equal(JSON.parse(app.state.savedSnapshot).songs[0].sections[0].bars[0][0].chord, "Dm");
+  app.context.redo(); // Back to exactly what was saved.
+  assert.equal(app.state.dirty, false);
+
+  edit("Em");
+  saving = app.context.save();
+  app.context.undo(); app.context.redo();
+  release(); await saving; await settle();
+  assert.equal(app.state.dirty, false);
+  assert.equal(status.textContent, "✓ saved");
+
+  fail = true;
+  edit("F");
+  saving = app.context.save();
+  app.context.undo();
+  release(); await saving; await settle();
+  assert.match(status.textContent, /save failed: conflict/);
+  assert.equal(app.state.dirty, true);
+});
+
+test("Save applies an open chord draft without approving it, and Apply & review still does", async () => {
+  const app = await createAppHarness();
+  const entry = () => app.state.doc.songs[0].sections[0].bars[0][0];
+  app.context.openEditor(0, 0, 0);
+  const text = app.dom.get("edFb").querySelector(".fb-text");
+  text.value = "x,3,2,0,0,0"; // Typed, not committed.
+  text.dispatch("input");
+  await app.context.save();
+  assert.equal(entry().voicing, "x,3,2,0,0,0");
+  assert.equal(entry().chord_review, undefined);
+  app.dom.get("edName").value = "Cmaj7";
+  app.dom.get("edApply").click();
+  assert.equal(entry().chord_review.status, "reviewed");
+});
+
+test("a Bars editor left open does not write old values back over a batch edit", async () => {
+  const app = await createAppHarness();
+  app.context.openEditor(0, 0, 0);
+  app.state.doc.songs[0].sections[0].bars[0][0].chord = "Cmaj7";
+  app.context.refreshOpenChordEditor();
+  assert.equal(app.chordEditorHasDraft(), false);
+  assert.equal(app.dom.get("edName").value, "Cmaj7");
+});
+
+for (const step of ["undo", "redo"]) {
+  for (const trigger of ["toolbar", "shortcut"]) {
+    test(`${step} by ${trigger} asks before dropping an open Bars draft`, async () => {
+      const app = await createAppHarness({ dialog: true });
+      const entry = () => app.state.doc.songs[0].sections[0].bars[0][0];
+      const run = () => trigger === "toolbar" ? app.dom.get(`${step}Btn`).click() : app.cmdZ(step === "redo");
+      const name = () => app.dom.get("edName");
+      const dialog = app.dom.get("unsavedDialog");
+      const [start, target] = step === "undo" ? ["Dm", "C"] : ["C", "Dm"];
+      const prepare = () => {
+        app.context.openEditor(0, 0, 0);
+        name().value = "Dm";
+        app.dom.get("edApplyOnly").click();
+        if (step === "redo") app.context.undo();
+        assert.equal(entry().chord, start);
+        name().value = "F7";
+      };
+
+      prepare();
+      run();
+      assert.equal(dialog.open, true);
+      app.dom.get("unsavedCancel").onclick();
+      assert.equal(entry().chord, start);
+      assert.equal(name().value, "F7");
+
+      run();
+      app.dom.get("unsavedDiscard").onclick();
+      assert.equal(dialog.open, false);
+      assert.equal(entry().chord, target); // The step ran exactly once.
+      assert.equal(name().value, target);
+      assert.equal(app.chordEditorHasDraft(), false);
+      assert.equal(entry().chord_review, undefined);
+
+      if (step === "undo") app.context.redo(); else app.context.undo();
+      name().value = "INVALID_CHORD";
+      run();
+      await app.dom.get("unsavedApply").onclick();
+      assert.equal(dialog.open, true); // An invalid draft is kept, not dropped.
+      assert.equal(entry().chord, start);
+      app.dom.get("unsavedCancel").onclick();
+      name().value = "F7";
+      run();
+      await app.dom.get("unsavedApply").onclick();
+      assert.equal(entry().chord, "F7"); // Applied, and the step was skipped.
+      assert.equal(entry().chord_review, undefined);
+      app.context.undo(); // No draft: no prompt.
+      assert.equal(dialog.open, false);
+      assert.equal(entry().chord, start);
+    });
+  }
+}
+
+test("undo from another view still guards a hidden Bars draft", async () => {
+  const app = await createAppHarness({ dialog: true });
+  app.context.openEditor(0, 0, 0);
+  app.dom.get("edName").value = "Dm";
+  app.dom.get("edApplyOnly").click();
+  app.dom.get("edName").value = "F7";
+  app.context.showView("preview");
+  app.dom.get("undoBtn").click();
+  assert.equal(app.dom.get("unsavedDialog").open, true);
+  app.dom.get("unsavedCancel").onclick();
+  assert.equal(app.dom.get("edName").value, "F7");
+  assert.equal(app.state.doc.songs[0].sections[0].bars[0][0].chord, "Dm");
+});
+
+for (const step of ["undo", "redo"]) {
+  // History with one step available in the tested direction, on the Lyrics tab.
+  const lyricsWithHistory = async (lyMode) => {
+    const app = await createAppHarness({ dialog: true, lyMode });
+    app.context.openEditor(0, 0, 0);
+    app.dom.get("edName").value = "Dm";
+    app.dom.get("edApplyOnly").click();
+    if (step === "redo") app.context.undo();
+    app.context.showView("lyrics");
+    const lyrics = app.dom.get("lyrics");
+    const type = (value) => {
+      if (lyMode === "grid" && !lyrics.querySelector(".ly-edit")) {
+        lyrics.querySelectorAll(".ly-text").find((node) => node.textContent === "world").dispatch("dblclick");
+      }
+      const input = lyrics.querySelector(lyMode === "grid" ? ".ly-edit" : ".ly-line-edit");
+      input.value = value;
+      input.dispatch("input");
+    };
+    return {
+      app, type,
+      dialog: app.dom.get("unsavedDialog"),
+      start: step === "undo" ? "Dm" : "C", target: step === "undo" ? "C" : "Dm",
+      entry: (bi = 0) => app.state.doc.songs[0].sections[0].bars[bi][0],
+      typed: () => lyrics.querySelector(lyMode === "grid" ? ".ly-edit" : ".ly-line-edit")?.value,
+    };
+  };
+
+  for (const trigger of ["toolbar", "shortcut"]) {
+    const run = (app) => trigger === "toolbar" ? app.dom.get(`${step}Btn`).click() : app.cmdZ(step === "redo");
+
+    test(`${step} by ${trigger} keeps an invalid lyric draft until it is discarded`, async () => {
+      const { app, type, dialog, start, target, entry, typed } = await lyricsWithHistory("text");
+      type("missing markers");
+      run(app);
+      assert.equal(typed(), "missing markers");
+      assert.equal(entry().chord, start);
+      assert.equal(dialog.open, true);
+      await app.dom.get("unsavedApply").onclick(); // Cannot be applied, so nothing moves.
+      assert.equal(dialog.open, true);
+      assert.match(app.dom.get("lyrics").querySelector(".ly-line-err").textContent, /needs exactly 3/);
+      app.dom.get("unsavedCancel").onclick();
+      assert.equal(typed(), "missing markers");
+      assert.equal(entry().chord, start);
+      run(app);
+      app.dom.get("unsavedDiscard").onclick();
+      assert.equal(entry().chord, target);
+      assert.equal(typed(), "_hel_lo _world");
+      assert.equal(app.context.hasLyricDrafts(), false);
+    });
+
+    for (const [lyMode, value] of [["text", "_hel_lo _earth"], ["grid", "earth"]]) {
+      test(`${step} by ${trigger} can apply a valid ${lyMode} lyric draft instead`, async () => {
+        const { app, type, dialog, start, entry } = await lyricsWithHistory(lyMode);
+        type(value);
+        run(app);
+        assert.equal(dialog.open, true);
+        await app.dom.get("unsavedApply").onclick();
+        assert.equal(entry(1).text, "earth");
+        assert.equal(entry().chord, start); // The step was skipped.
+        assert.equal(app.context.hasLyricDrafts(), false);
+        app.context.undo(); // The applied lyric is an ordinary, redoable change.
+        assert.equal(entry(1).text, "world");
+        app.context.redo();
+        assert.equal(entry(1).text, "earth");
+        assert.equal(dialog.open, false);
+      });
+    }
+
+    test(`${step} by ${trigger} covers a hidden Bars draft together with a lyric draft`, async () => {
+      const { app, type, dialog, start, target, entry, typed } = await lyricsWithHistory("text");
+      const name = app.dom.get("edName");
+      name.value = "F7";
+      type("_hel_lo _earth");
+      run(app);
+      assert.match(app.dom.get("unsavedMessage").textContent, /chord.*lyric/);
+      app.dom.get("unsavedCancel").onclick();
+      assert.equal(app.dom.get("edName").value, "F7");
+      assert.equal(typed(), "_hel_lo _earth");
+
+      run(app);
+      app.dom.get("unsavedDiscard").onclick();
+      assert.equal(entry().chord, target);
+      assert.equal(app.chordEditorHasDraft() || app.context.hasLyricDrafts(), false);
+
+      if (step === "undo") app.context.redo(); else app.context.undo();
+      app.dom.get("edName").value = "INVALID_CHORD";
+      type("_hel_lo _earth");
+      run(app);
+      await app.dom.get("unsavedApply").onclick(); // Lyric applies, chord cannot.
+      assert.equal(dialog.open, true);
+      assert.equal(entry(1).text, "earth");
+      assert.equal(entry().chord, start);
+      app.dom.get("unsavedDiscard").onclick();
+      assert.equal(entry(1).text, "earth"); // The step must not revert what was just applied.
+
+      app.dom.get("edName").value = "F7";
+      type("_hel_lo _moon");
+      app.context[step](); // Redo is empty now; undo still has steps.
+      if (step === "undo") {
+        await app.dom.get("unsavedApply").onclick();
+        assert.equal(entry(1).text, "moon");
+        assert.equal(entry().chord, "F7");
+        assert.equal(app.dom.get("lyrics").querySelector(".ly-chordline").children[0].textContent, "F7");
+      }
+      assert.equal(entry().chord_review, undefined);
+    });
+  }
+}
+
+test("a focused valid lyric commits when the toolbar takes focus, and stays recoverable", async () => {
+  const app = await createAppHarness({ dialog: true, lyMode: "text" });
+  app.context.showView("lyrics");
+  const input = app.dom.get("lyrics").querySelector(".ly-line-edit");
+  const text = () => app.state.doc.songs[0].sections[0].bars[1][0].text;
+  input.focus();
+  input.value = "_hel_lo _earth";
+  input.dispatch("input");
+  app.dom.get("undoBtn").focus(); // Clicking the button blurs the field first.
+  assert.equal(text(), "earth");
+  app.dom.get("undoBtn").click();
+  assert.notEqual(app.dom.get("unsavedDialog").open, true);
+  assert.equal(text(), "world");
+  app.dom.get("redoBtn").click();
+  assert.equal(text(), "earth");
 });
