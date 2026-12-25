@@ -4,6 +4,39 @@
 let dictMergeDraft = null;
 let dictNotice = "";
 
+function dictionaryOccurrences(group) {
+  const details = document.createElement("details");
+  details.className = "dict-occurrences";
+  const summary = document.createElement("summary");
+  summary.textContent = `${group.count} ${group.count === 1 ? "occurrence" : "occurrences"}`;
+  details.appendChild(summary);
+  const buttons = group.occurrences.map((coords) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.textContent = `Sec ${coords.si + 1} · b.${coords.bi + 1} · #${coords.ei + 1}`;
+    chip.addEventListener("click", () => jumpToEntry(coords));
+    return details.appendChild(chip);
+  });
+  // Don't request an entire song's scans when opening the Dictionary.
+  details.addEventListener("toggle", () => {
+    if (!details.open || !details.isConnected || details.dataset.loaded) return;
+    details.dataset.loaded = "true";
+    const moved = state.doc._meta?.legacy_scan_order_changed || legacyScanOrderChanged();
+    group.occurrences.forEach((coords, index) => {
+      const entry = chordAt(coords);
+      // Shapes preserves the original observation even after rejecting its pairing.
+      if (entry.shape_exclusion || (!entry.observation_id && moved)) return;
+      const image = document.createElement("img");
+      image.loading = "lazy";
+      image.alt = "";
+      image.addEventListener("error", () => image.remove());
+      image.src = diagramCropUrl(coords, entry);
+      buttons[index].prepend(image);
+    });
+  });
+  return details;
+}
+
 function pruneDictSelection(entries) {
   const validKeys = new Set(entries.map((e) => e.key));
   for (const key of state.dictSel) {
@@ -196,19 +229,7 @@ function renderDict() {
         selected?.closest(".dhead")?.querySelector(".dexpand")?.focus();
       }
     });
-    const occurrences = document.createElement("details");
-    occurrences.className = "dict-occurrences";
-    const summary = document.createElement("summary");
-    summary.textContent = `${e.count} occurrences`;
-    occurrences.appendChild(summary);
-    for (const coords of e.occurrences) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.textContent = `Sec ${coords.si + 1} · b.${coords.bi + 1} · #${coords.ei + 1}`;
-      chip.addEventListener("click", () => jumpToEntry(coords));
-      occurrences.appendChild(chip);
-    }
-    row.appendChild(occurrences);
+    row.appendChild(dictionaryOccurrences(e));
     if (state.dictEdit === e.key) row.appendChild(buildDictEditor(e));
     root.appendChild(row);
   });

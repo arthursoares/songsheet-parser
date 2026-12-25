@@ -313,7 +313,10 @@ header .spacer{flex:1}
 .ly-marker-count{display:block;text-align:right;font:11px ui-monospace,monospace;margin-bottom:3px}.ly-marker-count.ok{color:var(--ok)}.ly-marker-count.bad{color:var(--bad)}
 .dict-filters{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
 .dict-search{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px}
-.dict-occurrences{padding:5px 10px;color:var(--muted);font-size:12px}.dict-occurrences summary{cursor:pointer}.dict-occurrences button{margin:5px 5px 0 0;cursor:pointer}
+.dict-occurrences{padding:5px 10px;color:var(--muted);font-size:12px}
+.dict-occurrences summary{cursor:pointer}
+.dict-occurrences button{display:inline-flex;flex-direction:column;align-items:center;gap:6px;vertical-align:bottom;margin:6px 6px 0 0;max-width:100%;cursor:pointer}
+.dict-occurrences img{width:96px;max-width:100%;height:88px;object-fit:contain;background:var(--paper);border-radius:4px}
 .dprint-conflict{color:var(--warn);font-size:12px}.dhead:focus-visible{outline:2px solid var(--accent)}
 .ly-line-edit{width:100%;box-sizing:border-box;font:14px ui-monospace,monospace;background:var(--panel);color:inherit;border:1px solid var(--border);border-radius:6px;padding:6px 8px}
 .ly-line-edit:focus{border-color:var(--accent);outline:none}

@@ -26,6 +26,8 @@ function createDictHarness({ initialDoc } = {}) {
       focus() {},
       contains(node) { return this === node || children.some((child) => child.contains(node)); },
       children,
+      isConnected: true,
+      prepend(child) { children.unshift(child); },
       _bySelector: new Map(),
       addEventListener(type, fn) {
         if (!listeners.has(type)) listeners.set(type, []);
@@ -154,6 +156,8 @@ function createDictHarness({ initialDoc } = {}) {
     window: windowObj,
     $: (id) => byId.get(id) || null,
     song: () => state.doc.songs[0],
+    chordAt: ({ si, bi, ei }) => state.doc.songs[0].sections[si].bars[bi][ei],
+    legacyScanOrderChanged: () => false,
     esc: (s) => String(s ?? ""),
     parseVoicing: (v) => String(v).split(",").map((t) => (t === "x" ? "x" : parseInt(t, 10))),
     notesFor: () => "",
@@ -161,17 +165,17 @@ function createDictHarness({ initialDoc } = {}) {
     chordIvalsFor: () => "",
     pushUndo: () => { undoCount += 1; },
     markDirty: () => { dirtyCount += 1; state.dirty = true; },
-    renderBars: () => { renderBarsCalls += 1; },
     jumpToEntry: (coords) => { jumped = coords; },
     document: {
       createElement: (tag) => makeElement(tag),
     },
   });
 
-  for (const file of ["chord_dictionary.js", "app_dict.js"]) {
+  for (const file of ["chord_dictionary.js", "app_bars.js", "app_dict.js"]) {
     const src = readFileSync(join(__dirname, "../../scripts/qa_static", file), "utf8");
     vm.runInContext(src, context, { filename: file });
   }
+  context.renderBars = () => { renderBarsCalls += 1; };
   context.renderDict();
 
   const rows = () => dictRoot.children.filter((c) => c.className.startsWith("drow"));
@@ -361,6 +365,38 @@ test("dictionary filters, search and occurrence chips expose the affected entrie
     .find((node) => node.className === "dict-search").input("Am");
   assert.equal(app.rows().length, 1);
   assert.match(app.rows()[0].innerHTML, /Am/);
+});
+
+test("expanding a group loads the correct scan once per occurrence", () => {
+  const app = createDictHarness();
+  app.state.doc.songs[0].sections[0].bars[1].push({ chord: "C", voicing: "x,3,2,0,1,0" });
+  app.renderDict();
+  const details = app.rowFor("C", "x,3,2,0,1,0").children.find(n => n.className === "dict-occurrences");
+  const [, first, second] = details.children;
+  assert.equal(first.children.length, 0);
+  details.open = true;
+  details.dispatch("toggle");
+  assert.equal(first.children[0].src, "/api/diagram-crop/album/song.json?si=0&bi=0&ei=0&observation_id=obs-c1");
+  assert.equal(second.children[0].src, "/api/diagram-crop/album/song.json?si=0&bi=1&ei=2");
+  details.dispatch("toggle");
+  assert.equal(first.children.length, 1);
+  second.click();
+  assert.deepEqual({ ...app.jumped() }, { si: 0, bi: 1, ei: 2 });
+  app.state.doc._meta.legacy_scan_order_changed = true;
+  app.renderDict();
+  const moved = app.rowFor("C", "x,3,2,0,1,0").children.find(n => n.className === "dict-occurrences");
+  moved.open = true;
+  moved.dispatch("toggle");
+  assert.equal(moved.children[1].children.length, 1);
+  assert.equal(moved.children[2].children.length, 0);
+  app.state.doc.songs[0].sections[0].bars[0][0].shape_exclusion = { rejected: ["original"] };
+  app.renderDict();
+  const rejected = app.rowFor("C", "x,3,2,0,1,0").children.find(n => n.className === "dict-occurrences");
+  rejected.open = true;
+  rejected.dispatch("toggle");
+  assert.equal(rejected.children[1].children.length, 0);
+  rejected.children[1].click();
+  assert.deepEqual({ ...app.jumped() }, { si: 0, bi: 0, ei: 0 });
 });
 
 test("conflicting prints are visible and uniform print apply leaves unaudited occurrences alone", () => {
