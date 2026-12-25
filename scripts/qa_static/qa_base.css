@@ -246,16 +246,20 @@ body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;f
 #pvExportMsg[data-kind=error],#pvPreviewMsg[data-kind=error]{color:var(--bad)}
 #previewFrame{transition:opacity .15s}
 /* Classic Songbook page layout sliders */
-.pv-layout{flex:0 0 auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:4px 20px;align-items:center;margin-bottom:8px;padding:6px 12px;background:var(--panel);border:1px solid var(--border);border-radius:8px}
+.pv-layout{flex:0 0 auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto auto;gap:4px 16px;align-items:center;margin-bottom:8px;padding:6px 12px;background:var(--panel);border:1px solid var(--border);border-radius:8px}
 .pv-layout-item{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;font-size:12px;line-height:1.35}
 .pv-layout-item label{color:var(--muted)}
 .pv-layout-item output{font-variant-numeric:tabular-nums;text-align:right}
 .pv-layout-item input{grid-column:1/-1;width:100%;min-width:0;height:24px;margin:0;cursor:pointer;touch-action:pan-y}
-.pv-layout-item input:focus-visible{outline-offset:-1px;border-radius:4px}
+.pv-layout-item :is(input,select):focus-visible{outline-offset:-1px;border-radius:4px}
+.pv-layout-bars label{white-space:nowrap}
+.pv-layout-bars select{grid-column:1/-1;min-height:26px;padding:1px 4px}
 @container (max-width:599px){
-  .pv-layout{grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:4px 10px;align-items:end;padding:8px}
+  .pv-layout{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 14px;align-items:end;padding:8px}
   .pv-layout-item{column-gap:3px}
-  #pvLayoutReset{grid-area:1/3/3/4;align-self:center;min-height:44px;padding:5px 6px}
+  .pv-layout-bars{align-items:center;column-gap:8px}
+  .pv-layout-bars select{grid-column:auto;min-height:36px;padding:4px 6px}
+  #pvLayoutReset{justify-self:end;min-height:36px}
 }
 .cmctl{display:flex;gap:10px;align-items:center;margin-bottom:8px}
 #preview{display:flex;flex-direction:column}#preview.hidden{display:none}
@@ -274,6 +278,8 @@ body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;f
   #pvLayoutToggle{display:inline-block}
   #pvLayoutToggle[aria-expanded=true]{border-color:var(--accent);color:var(--text)}
   .pv-layout:not(.open){display:none}
+  .pv-layout{column-gap:10px;padding-inline:8px}
+  .pv-layout-item{column-gap:3px}
   .pv-layout-item input{height:28px}
 }
 @media (max-height:560px){.pv-export-menu{grid-template-columns:auto auto;width:max-content}#pvExportAlbum{grid-column:1/-1}}

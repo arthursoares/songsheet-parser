@@ -84,8 +84,12 @@ def _target_render_options(params):
 
 
 def _classic_layout(params):
-    """The classic style's layout fields from the query; render_classic validates values."""
-    return {k: params[k] for k in ("font", "spacing", "diagramsize", "margins") if k in params}
+    """The classic style's layout fields from the query; render_classic validates values.
+
+    ``classicbars`` is separate from ``bars``, which every preview sends for the other styles.
+    """
+    fields = ("font", "spacing", "diagramsize", "margins", "classicbars")
+    return {k: params[k] for k in fields if k in params}
 
 
 def _song_meta(path: Path):

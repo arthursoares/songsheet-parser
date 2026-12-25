@@ -675,13 +675,17 @@ const PREVIEW_LAYOUT = {
   pvDiagramSize: ["diagramsize", 75, 125], pvMargins: ["margins", 50, 150],
 };
 const previewLayout = { font: 100, spacing: 100, diagramsize: 100, margins: 100 };
+// Bars on each Classic line, 1 to 16. Null is Auto: the renderer fits the lines.
+const PREVIEW_CLASSIC_BARS_MAX = 16;
+let previewClassicBars = null;
 let previewLayoutTimer = null;
 let previewScroll = 0;
 let previewSourceCache = null;
 
 function previewLayoutQuery(style) {
-  return style !== "classic" ? "" :
-    Object.values(PREVIEW_LAYOUT).map(([field]) => `&${field}=${previewLayout[field]}`).join("");
+  if (style !== "classic") return "";
+  return Object.values(PREVIEW_LAYOUT).map(([field]) => `&${field}=${previewLayout[field]}`).join("") +
+    (previewClassicBars === null ? "" : `&classicbars=${previewClassicBars}`);
 }
 
 function syncPreviewLayoutControls() {
@@ -691,18 +695,25 @@ function syncPreviewLayoutControls() {
     $(id).setAttribute("aria-valuetext", reading);
     $(`${id}Value`).textContent = reading;
   }
+  $("pvClassicBars").value = previewClassicBars === null ? "" : String(previewClassicBars);
 }
 
 // The chart on screen is out of date as soon as a value changes, so exports wait
-// for the new one. Drags are grouped into one render per short interval.
-function previewLayoutChanged() {
+// for the new one. Drags are grouped into one render per short interval;
+// single choices render at once.
+function previewLayoutChanged(immediate = false) {
   syncPreviewLayoutControls();
-  try { localStorage.setItem(PREVIEW_LAYOUT_KEY, JSON.stringify(previewLayout)); }
+  const saved = previewClassicBars === null ? previewLayout : { ...previewLayout, classicbars: previewClassicBars };
+  try { localStorage.setItem(PREVIEW_LAYOUT_KEY, JSON.stringify(saved)); }
   catch { /* The layout still applies until the page is closed. */ }
   if (state.activeView !== "preview" || !state.doc || $("pvStyle").value !== "classic") return;
   if (previewLoaded) previewScroll = $("previewFrame").contentWindow?.scrollY || 0;
   previewRequest += 1;
   setPreviewSnapshot(null);
+  if (immediate) {
+    renderPreview(true);
+    return;
+  }
   if (previewLayoutTimer !== null) return;
   previewLayoutTimer = setTimeout(() => {
     previewLayoutTimer = null;
@@ -723,10 +734,18 @@ function wirePreviewLayout() {
       previewLayoutChanged();
     });
   }
+  const validBars = (value) =>
+    Number.isInteger(value) && value >= 1 && value <= PREVIEW_CLASSIC_BARS_MAX ? value : null;
+  previewClassicBars = validBars(saved?.classicbars);
+  $("pvClassicBars").addEventListener("change", () => {
+    previewClassicBars = validBars(Number($("pvClassicBars").value));
+    previewLayoutChanged(true);
+  });
   $("pvLayoutReset").addEventListener("click", () => {
-    if (Object.values(previewLayout).every((value) => value === 100)) return;
+    if (previewClassicBars === null && Object.values(previewLayout).every((value) => value === 100)) return;
     for (const field of Object.keys(previewLayout)) previewLayout[field] = 100;
-    previewLayoutChanged();
+    previewClassicBars = null;
+    previewLayoutChanged(true);
   });
   // Small screens fold the sliders away (see qa_base.css); larger ones always show them.
   $("pvLayoutToggle")?.addEventListener("click", () => {

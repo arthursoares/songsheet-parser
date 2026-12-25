@@ -345,3 +345,57 @@ def test_legend_appears_only_on_songs_that_use_the_repeat_sign():
     first, second = _body(rc.render_song(doc)).split('<article class="song">')[1:]
     assert 'class="legend"' not in first
     assert 'class="legend"' in second
+
+
+def _rows(html):
+    """Bar numbers on each requested row, for every labelled group."""
+    return [
+        [re.findall(r'data-bar="(\d+)"', row) for row in flow.split("<br>")]
+        for flow in _body(html).split('<div class="flow')[1:]
+    ]
+
+
+@pytest.mark.parametrize("value", [2, "2"])
+def test_bars_per_row_restarts_at_labels_but_not_at_page_boundaries(value):
+    doc = _doc()
+    bar = [{"chord": "C", "text": "la"}]
+    doc["songs"][0]["sections"] = [
+        {"label": "A", "bars": [bar]},
+        {"label": None, "bars": [bar, [], [{"chord": "%"}], bar]},
+        {"label": "B", "bars": [bar, bar, bar, bar]},
+    ]
+    html = rc.render_song(doc, layout={"classicbars": value})
+    assert _rows(html) == [[["1", "2"], ["3", "4"], ["5"]], [["6", "7"], ["8", "9"]]]
+
+
+def test_bars_per_row_changes_only_the_row_breaks():
+    doc = _doc(
+        [{"chord": "C", "voicing": "x,3,2,0,1,0", "text": "the lan-"}],
+        [{"chord": "%"}, {"chord": "G/B"}],
+        [],
+        [{"chord": "C", "voicing": "8,x,8,9,8,x", "text": "tern light"}],
+    )
+    auto = rc.render_song(doc)
+    html = rc.render_song(doc, layout={"classicbars": 1})
+    assert html.count("<br>") == 3
+    assert html.replace("<br>", "") == auto
+    # The held word keeps its line on both sides of every break.
+    assert _extended(html) == [False, True, True, True, True, False, False]
+    # Both slashes are there, so each row opens and closes with one.
+    for row in _body(html).split('class="flow">')[1].split("<br>"):
+        assert row.startswith('<span class="bar"><span class="word"><span class="hold"><span')
+        assert row.count('class="slash') == 2
+
+
+@pytest.mark.parametrize(
+    "value", [None, 0, "0", "", -1, 17, "17", "999", True, 4.0, "4.0", " 4", "٤", "auto", [4]]
+)
+def test_unusable_bars_per_row_means_automatic(value):
+    doc = _doc(*[[{"chord": "C"}]] * 20)
+    assert rc.render_song(doc, layout={"classicbars": value}) == rc.render_song(doc)
+
+
+@pytest.mark.parametrize("value, breaks", [(1, 19), (16, 1), ("16", 1)])
+def test_bars_per_row_limits(value, breaks):
+    html = rc.render_song(_doc(*[[{"chord": "C"}]] * 20), layout={"classicbars": value})
+    assert html.count("<br>") == breaks

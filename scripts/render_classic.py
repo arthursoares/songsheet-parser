@@ -29,6 +29,8 @@ LAYOUT_LIMITS = {
     "margins": (50, 150),
 }
 LAYOUT_DEFAULT = 100
+# Most bars a row may be asked to hold ("classicbars"); 0 lets rows fill the page.
+MAX_BARS_PER_ROW = 16
 # Printed page, in mm. The stylesheet draws diagrams at DIAGRAM_MM too.
 PAGE_WIDTH_MM = 210
 PAGE_MARGINS_MM = (13, 14, 15)  # top, sides, bottom
@@ -135,16 +137,21 @@ h1 { margin: 1.05em 0 0; text-align: center; text-wrap: balance; overflow-wrap: 
 """
 
 
+def _whole_number(value, low, high, default):
+    """An int or digit string within bounds, or the default."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}", value):
+        value = int(value)
+    return value if type(value) is int and low <= value <= high else default
+
+
 def _layout_values(layout):
-    """Every setting as a safe integer percentage; anything unusable becomes 100."""
+    """Every setting as a safe integer; anything unusable becomes its default."""
     given = layout if isinstance(layout, dict) else {}
-    values = {}
-    for key, (low, high) in LAYOUT_LIMITS.items():
-        value = given.get(key)
-        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}", value):
-            value = int(value)
-        usable = type(value) is int and low <= value <= high
-        values[key] = value if usable else LAYOUT_DEFAULT
+    values = {
+        key: _whole_number(given.get(key), low, high, LAYOUT_DEFAULT)
+        for key, (low, high) in LAYOUT_LIMITS.items()
+    }
+    values["classicbars"] = _whole_number(given.get("classicbars"), 1, MAX_BARS_PER_ROW, 0)
     return values
 
 
@@ -346,8 +353,12 @@ def _bar_html(words, opening):
     return f'<span class="bar">{body}</span>'
 
 
-def _flow_html(bars, first_number, by_name):
-    """Set consecutive bars as running text, each chord fixed to its first syllable."""
+def _flow_html(bars, first_number, by_name, bars_per_row=0):
+    """Set consecutive bars as running text, each chord fixed to its first syllable.
+
+    ``bars_per_row`` starts a new row after that many bars. Rows still wrap sooner
+    when the bars do not fit. 0 only wraps.
+    """
     lyric_slots = [
         (b, e)
         for b, bar in enumerate(bars)
@@ -385,12 +396,14 @@ def _flow_html(bars, first_number, by_name):
         if not bar:  # an empty bar keeps its place between dividers
             blank = f'<span class="ch blank" data-bar="{number}" title="Empty bar"></span>'
             words_html.append([_unit(blank, "", glued, end=True)])
+        if bars_per_row and b and b % bars_per_row == 0:
+            html.append("<br>")
         html.append(_bar_html(words_html, _SLASH_AGAIN if b else _SLASH))
     kind = "flow" if lyric_slots else "flow instrumental"
     return f'<div class="{kind}">{"".join(html)}</div>'
 
 
-def _song_html(song, fallback_title, per_row):
+def _song_html(song, fallback_title, per_row, bars_per_row):
     sections = song.get("sections") or []
     composers = song.get("composers") or []
     if isinstance(composers, str):
@@ -401,12 +414,12 @@ def _song_html(song, fallback_title, per_row):
     music, number = [], 1
     if any(entry.get("chord") == chordmark_render.PERCENT for entry in _iter_entries(sections)):
         music.append('<p class="legend">% = repeat the previous chord</p>')
-    # No bar limit: unlabeled section edges are source page breaks, so text runs on.
+    # Whole labelled groups: unlabeled section edges are source page breaks, so text runs on.
     for label, bars in chordmark_render._group_section_bars(sections, sys.maxsize):
         if label:
             music.append(f'<h2 class="label">{_html.escape(label)}</h2>')
         if bars:
-            music.append(_flow_html(bars, number, by_name))
+            music.append(_flow_html(bars, number, by_name, bars_per_row))
             number += len(bars)
     title = _html.escape(song.get("title") or fallback_title or "Untitled")
     return (
@@ -428,14 +441,15 @@ def render_song(doc, *, layout=None):
     Every song in the document is included; each one after the first starts a new
     printed page. ``layout`` may set ``font``, ``spacing``, ``diagramsize`` and
     ``margins`` as whole percentages (int or digit string) within ``LAYOUT_LIMITS``.
-    Missing, malformed or out-of-range values fall back to 100.
+    Missing, malformed or out-of-range values fall back to 100. ``classicbars`` sets
+    the bars per row, 1 to ``MAX_BARS_PER_ROW``; anything else fits as many as it can.
     """
     values = _layout_values(layout)
     per_row = _diagrams_per_row(values)
     songs = doc.get("songs") or []
     doc_title = (doc.get("document") or {}).get("title") or ""
     title = (songs[0].get("title") if len(songs) == 1 else "") or doc_title or "Untitled"
-    body = "".join(_song_html(song, doc_title, per_row) for song in songs)
+    body = "".join(_song_html(song, doc_title, per_row, values["classicbars"]) for song in songs)
     if not songs:
         body = '<article class="song"><p class="empty">No songs in this document.</p></article>'
     return (
