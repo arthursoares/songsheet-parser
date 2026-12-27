@@ -174,6 +174,71 @@
     return out;
   }
 
+  // Qualities tried from every sounding root when tonal misses a chord or names it
+  // in a form chord-symbol rejects (e.g. "Em/ma7/G"). Simplest reading first.
+  const _SHAPE_QUALITIES = [
+    "", "m", "5", "7", "maj7", "m7", "m(maj7)", "6", "m6", "dim", "dim7", "m7b5",
+    "aug", "sus4", "sus2", "7sus4", "add9", "m(add9)", "69", "m69",
+    "9", "maj9", "m9", "m(maj9)", "7b9", "7#9", "9sus4", "7#5", "7b5", "maj7#5", "maj7b5",
+    "dim(maj7)", "7b13", "m7(b13)", "7b9b13", "maj7#11", "9#5", "9b5", "9#11",
+    "m7add11", "m11", "13", "maj13", "m13", "7(b9,13)",
+    "7(no5)", "maj7(no5)", "m7(no5)", "m(maj7)(no5)",
+  ];
+
+  // Deduped pitch-class names from lowest to highest sounding pitch, in the chosen
+  // spelling. Unlike pcNotes, [0] is the real bass even when strings cross.
+  function shapeNotes(voicing) {
+    const midis = voicing
+      .map((f, i) => (f === "x" || f === null || f === undefined ? null : TUNING_MIDI[i] + Number(f)))
+      .filter((midi) => midi !== null)
+      .sort((a, b) => a - b);
+    return [...new Set(midis.map((midi) =>
+      spell(window.Tonal.Midi.midiToNoteName(midi, { pitchClass: true }))))];
+  }
+
+  // Review-only suggestions: every name is valid, matches the shape's pitches under
+  // shapeNameMatchesVoicing, and has the lowest sounding pitch as its bass.
+  // Entries: {name, raw}. Review repaints ask for the same shape repeatedly, so the
+  // last result is kept; callers get copies and cannot alter it.
+  let _lastShape = { key: null, items: [] };
+  function suggestShapeNames(voicing) {
+    const key = `${_spelling}:${voicing.map((f) => f ?? "x").join(",")}`;
+    if (_lastShape.key !== key) _lastShape = { key, items: _findShapeNames(voicing) };
+    return _lastShape.items.map((item) => ({ ...item }));
+  }
+
+  function _findShapeNames(voicing) {
+    const T = window.Tonal;
+    const roots = shapeNotes(voicing);
+    if (roots.length < 2) return [];
+    const bass = roots[0];
+
+    const candidates = [...(T.Chord.detect(roots) || [])];
+    for (const root of roots) {
+      const slash = root === bass ? "" : `/${bass}`;
+      for (const quality of _SHAPE_QUALITIES) candidates.push(root + quality + slash);
+    }
+
+    const out = [], seen = new Set();
+    for (const raw of candidates) {
+      const parsed = _parseChordmark(raw);
+      if (!parsed) continue;
+      // The renderer's "7+" reads as maj7 in these songbooks, and its bare "2" hides add9.
+      const name = _respellName(_render(parsed))
+        .replace(/^([A-G][#b]?)7\+/, (_, root) => `${root}7(#5)`)
+        .replace(/^([A-G][#b]?)2(?=$|\/)/, "$1add9");
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (!validateName(name).valid || shapeNameMatchesVoicing(name, voicing) !== true) continue;
+      const { rootNote, bassNote } = _parseChordmark(name).normalized;
+      if (T.Note.chroma(bassNote || rootNote) !== T.Note.chroma(bass)) continue;
+      out.push({ name, raw });
+    }
+    // Correct but contrived readings follow the plain ones (C/E before Em(#5)).
+    const contrived = ({ name }) => Number(/no5|m\(#5\)/.test(name));
+    return out.sort((a, b) => contrived(a) - contrived(b));
+  }
+
   // Validate/normalize a user-typed name against ChordMark's parser.
   function validateName(name) {
     const parsed = _parseChordmark(name);
@@ -191,6 +256,16 @@
     // The printed Brazilian 7-9 means a dominant seventh with a flat ninth.
     const symbol = name.replace(/7-9(?=$|\/[A-G][#b♯♭]?$)/, "7b9");
     return matchesVoicing(_parseChordmark(symbol), voicing, true);
+  }
+
+  // False only when the name states a slash bass that is not the lowest sounding pitch.
+  // Names without one make no bass claim, and unknown names or silent shapes prove
+  // nothing, so all of those are true. The pitch-set checks above ignore the bass.
+  function shapeBassMatches(name, voicing) {
+    const stated = _parseChordmark(name)?.normalized?.bassNote;
+    const [lowest] = shapeNotes(voicing);
+    if (!stated || !lowest) return true;
+    return window.Tonal.Note.chroma(stated) === window.Tonal.Note.chroma(lowest);
   }
 
   function matchesVoicing(parsed, voicing, allowOmittedFifth = false) {
@@ -211,7 +286,8 @@
   }
 
   window.ChordNaming = {
-    pcNotes, suggestNames, validateName, nameMatchesVoicing, shapeNameMatchesVoicing,
+    pcNotes, shapeNotes, suggestNames, suggestShapeNames, validateName,
+    nameMatchesVoicing, shapeNameMatchesVoicing, shapeBassMatches,
     setSpelling, getSpelling, parseKey, setKeyTonic, getKeyTonic,
     perStringNotes, perStringInKey, perStringChordIntervals,
   };

@@ -707,3 +707,171 @@ test("a decision is refused once Review is no longer showing", async () => {
   assert.equal(await Q.decide("confirm"), false);
   assert.equal(posts().length, 0);
 });
+
+// ---- names that match the fingering
+
+const SHAPE = "3,x,2,4,4,x"; // G E B D#
+function namingStub(method = "suggestShapeNames") {
+  const same = (voicing) => voicing.join(",") === SHAPE;
+  return {
+    [method]: (voicing) => same(voicing)
+      ? [{ name: "Gwrong", raw: "" }, { name: "Em(maj7)/G", raw: "" }, { name: "EmM7/G", raw: "" }] : [{ name: "Dm7", raw: "" }],
+    nameMatchesVoicing: (name, voicing) => same(voicing) ? /^Em(\(maj7\)|M7)\/G$/.test(name) : name === "Dm7",
+    pcNotes: (voicing) => same(voicing) ? ["G", "E", "B", "D#"] : ["D", "C", "F", "A"],
+  };
+}
+async function mismatched(method) {
+  const dom = page_();
+  window.ChordNaming = namingStub(method);
+  server.groups = [group("g1", { chord: "EM7/G", voicing: STORED, printed: SHAPE }), group("g2")];
+  await Q.load();
+  Q.toggle("g1-1");
+  assert.equal(await Q.usePrinted(), false);
+  const names = () => [...dom.get("rqNames").innerHTML.matchAll(/">([^<]+) <kbd>(\d)/g)].map((m) => `${m[2]} ${m[1]}`);
+  const type = (text) => { dom.text().value = text; dom.text().dispatchEvent(new Event("input")); };
+  return { dom, names, type, fit: () => dom.get("rqFit").textContent };
+}
+
+for (const method of ["suggestShapeNames", "suggestNames"]) {
+  test(`a refused name offers the names its fingering spells (${method})`, async () => {
+    const { dom, names, fit } = await mismatched(method);
+    assert.deepEqual(names(), ["1 Em(maj7)/G", "2 EmM7/G"], "one that would be refused is left out");
+    assert.equal(dom.get("rqNamesBox").hidden, false);
+    assert.match(fit(), /^EM7\/G does not fit this fingering.*It sounds G, E, B, D#, with G in the bass\. Pick a matching name/);
+    assert.match(Q._state.message, /EM7\/G does not fit the printed fingering\. Pick a matching name/);
+  });
+}
+
+test("picking a name clears the complaint, saves nothing and keeps the selection and print", async () => {
+  const { dom, fit } = await mismatched();
+  Q.onKey({ key: "1", preventDefault() {}, target: {} }, false);
+  assert.equal(dom.get("rqName").value, "Em(maj7)/G");
+  assert.equal(Q._state.message, "");
+  assert.match(fit(), /fits this fingering\. It is saved only when you press Correct/);
+  assert.equal(posts().length, 0);
+  assert.deepEqual([...Q._state.selected], ["g1-1"]);
+  assert.equal(Q._state.detail.printed, SHAPE);
+  assert.equal(await Q.sendCorrection(), true);
+  assert.deepEqual([posts()[0].body.chord, posts()[0].body.voicing], ["Em(maj7)/G", SHAPE]);
+});
+
+test("suggestions follow the fingering text and disappear while it is unfinished", async () => {
+  const { dom, names, type, fit } = await mismatched();
+  type("3,x,2");
+  assert.deepEqual(names(), []);
+  assert.equal(dom.get("rqNamesBox").hidden, true);
+  assert.match(fit(), /Finish the fingering/);
+  assert.equal(Q.fillName(0), false);
+  assert.equal(dom.get("rqName").value, "EM7/G");
+  assert.equal(Q.sendCorrection(), false);
+  assert.match(Q._state.message, /need exactly 6 values/);
+  type(STORED);
+  assert.deepEqual(names(), ["1 Dm7"]);
+  assert.equal(Q._state.message, "", "the old fingering error is gone");
+  type(SHAPE);
+  assert.equal(names().length, 2);
+});
+
+test("a server refusal clears on the next edit, other messages stay", async () => {
+  const { dom } = await mismatched();
+  Q.fillName(0);
+  server.decision = () => ({ error: "chord name does not match", code: "conflict", stale: [] });
+  await Q.sendCorrection();
+  assert.match(Q._state.message, /Nothing was saved/);
+  Q.fillName(1);
+  assert.equal(Q._state.message, "");
+  Q._state.message = "Songs changed, so the queue was refreshed.";
+  dom.get("rqName").dispatchEvent(new Event("input"));
+  assert.match(Q._state.message, /refreshed/);
+});
+
+test("a fingering with no known name says so", async () => {
+  const { dom, names, fit } = await mismatched();
+  window.ChordNaming.suggestShapeNames = () => [];
+  dom.get("rqName").dispatchEvent(new Event("input"));
+  assert.deepEqual(names(), []);
+  assert.match(fit(), /No matching name was found/);
+});
+
+test("leaving the fingering field does not replace the name being clicked", async () => {
+  const { dom, type } = await mismatched();
+  type(STORED);
+  const list = dom.get("rqNames"), markup = list.innerHTML;
+  let writes = 0;
+  Object.defineProperty(list, "innerHTML", { get: () => markup, set() { writes += 1; } });
+  dom.get("rqName").dispatchEvent(new Event("input"));
+  dom.text().dispatchEvent(new Event("input"));
+  Q.fillName(0);
+  assert.equal(writes, 0);
+});
+
+test("the bass named in a mismatch is the lowest sounding note, not the lowest string", async () => {
+  const crossed = "12,0,2,2,1,0", asked = [];
+  const { dom, type, fit } = await mismatched();
+  Object.assign(window.ChordNaming, {
+    nameMatchesVoicing: () => false,
+    pcNotes: () => ["E", "A", "C"], // String order.
+    shapeNotes: (voicing) => { asked.push(voicing); return ["A", "E", "C"]; },
+  });
+  type(crossed);
+  assert.match(fit(), /It sounds A, E, C, with A in the bass\./);
+  assert.deepEqual(asked.at(-1), [12, 0, 2, 2, 1, 0]);
+  delete window.ChordNaming.shapeNotes;
+  dom.get("rqName").dispatchEvent(new Event("input"));
+  assert.match(fit(), /with E in the bass/, "older stubs still work");
+});
+
+test("a slash name goes stale when the fingering's bass changes: not green, not sent", async () => {
+  const OVER_E = "0,3,2,0,1,0", ROOT = "x,3,2,0,1,0";
+  const dom = page_(), overE = (voicing) => voicing[0] === 0;
+  window.ChordNaming = {
+    suggestShapeNames: (voicing) => overE(voicing) ? [{ name: "C/E" }] : [{ name: "C/E" }, { name: "C" }],
+    nameMatchesVoicing: (name) => /^C(\/E)?$/.test(name) ? true : name === "Odd" ? null : false, // Notes only, as the server does.
+    shapeBassMatches: (name, voicing) => !name.endsWith("/E") || overE(voicing),
+    shapeNotes: (voicing) => overE(voicing) ? ["E", "C", "G"] : ["C", "E", "G"],
+  };
+  server.groups = [group("g1", { chord: "C", voicing: STORED, printed: null, reasons: [] }), group("g2")];
+  await Q.load();
+  Q.toggle("g1-1");
+  Q.startEdit();
+  const type = (text) => { dom.text().value = text; dom.text().dispatchEvent(new Event("input")); };
+  type(OVER_E);
+  Q.fillName(0);
+  assert.equal(dom.get("rqName").value, "C/E");
+  assert.equal(dom.get("rqFit").dataset.kind, "ok");
+
+  type(ROOT);
+  assert.equal(dom.get("rqFit").dataset.kind, "error");
+  assert.match(dom.get("rqFit").textContent, /C\/E does not fit.*with C in the bass/);
+  assert.doesNotMatch(dom.get("rqNames").innerHTML, /C\/E/);
+  assert.equal(await Q.sendCorrection(), false);
+  assert.match(Q._state.message, /Nothing was sent\. C\/E names a different bass note/);
+  assert.equal(posts().length, 0);
+  assert.deepEqual([...Q._state.selected], ["g1-1"]);
+
+  Q.fillName(0);
+  assert.equal(dom.get("rqName").value, "C");
+  assert.equal(Q._state.message, "");
+  assert.equal(await Q.sendCorrection(), true);
+  assert.deepEqual([posts()[0].body.chord, posts()[0].body.voicing], [undefined, ROOT]);
+});
+
+test("the bass guard judges the stored half of a correction, and leaves other cases to the server", async () => {
+  window.ChordNaming = {
+    suggestShapeNames: () => [], nameMatchesVoicing: () => false,
+    shapeBassMatches: (name) => name === "Odd" ? null : !name.includes("/"),
+  };
+  server.groups = [group("g1", { chord: "C/E" }), group("g2")];
+  await Q.load();
+  Q.toggle("g1-1");
+  assert.equal(await Q.decide("correct", { voicing: PRINTED }), false, "only the fingering changes");
+  assert.equal(posts().length, 0);
+  assert.equal(await Q.decide("correct", { chord: "Odd" }), true, "an unknown name is not blocked here");
+  Q.toggle("g1-1");
+  assert.equal(await Q.decide("correct", { chord: "F" }), true, "nor an ordinary mismatch");
+  Q.toggle("g1-1");
+  assert.equal(await Q.decide("confirm"), true, "nor approving what is stored");
+  delete window.ChordNaming.shapeBassMatches;
+  Q.toggle("g1-1");
+  assert.equal(await Q.decide("correct", { voicing: PRINTED }), true, "older stubs still work");
+});
