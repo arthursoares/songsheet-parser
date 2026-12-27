@@ -125,9 +125,14 @@
 
   const parse = (voicing) => String(voicing || "").split(",").map((fret) => fret === "x" ? "x" : Number(fret));
 
+  // Only an explicit slash bass can be wrong; unknown names are left to the server.
+  const wrongBass = (chord, voicing) => Boolean(chord && voicing && typeof window !== "undefined" &&
+    window.ChordNaming?.shapeBassMatches?.(chord, parse(voicing)) === false);
+
   function nameFits(chord, voicing) {
     const naming = typeof window !== "undefined" && window.ChordNaming;
     if (!naming || !voicing) return null;
+    if (wrongBass(chord, voicing)) return false;
     return (naming.shapeNameMatchesVoicing || naming.nameMatchesVoicing)(chord, parse(voicing));
   }
 
@@ -164,6 +169,17 @@
     q.kind = kind;
     const target = el("rqMessage");
     if (target) { target.textContent = message; target.dataset.kind = kind; }
+  }
+
+  // A complaint about the open correction, which its next edit makes outdated.
+  let draftMessage = null;
+  function sayDraft(message) {
+    draftMessage = message;
+    say(message, "error");
+  }
+  function clearDraftMessage() {
+    if (draftMessage !== null && q.message === draftMessage) say("");
+    draftMessage = null;
   }
 
   function failure(payload) {
@@ -350,6 +366,14 @@
     if (!group) return false;
     if (!rows.length) { say("Select chords first. X selects the current one, Shift+X all shown.", "error"); return false; }
     if (!affected(decision, rows)) return false;
+    if (decision === "correct") {
+      // Judge what would be stored: the server compares notes, not the bass.
+      const chord = change.chord ?? group.chord, voicing = change.voicing ?? group.voicing;
+      if (wrongBass(chord, voicing)) {
+        sayDraft(`Nothing was sent. ${chord} names a different bass note.${soundText(voicing)} Change the name or the fingering first.`);
+        return false;
+      }
+    }
     const reason = blocked();
     if (reason) { say(reason, "error"); return false; }
     // The open song may have been edited here (its note, for one). Writing under
@@ -395,7 +419,10 @@
         const names = (result.stale || []).slice(0, 3).map((row) => row.file.replace(/\.json$/, ""));
         if (names.length) note += ` Changed: ${names.join(", ")}${result.stale.length > 3 ? "…" : ""}.`;
         // Only these mean the page is out of date; otherwise keep the selection.
-        if (!outdated) return false;
+        if (!outdated) {
+          if (decision === "correct") draftMessage = note;
+          return false;
+        }
         await window.LibraryState?.changed?.(result.stale || []);
       } else if (!result || !Array.isArray(result.files)) {
         kind = "error";
@@ -529,7 +556,7 @@
     const draft = currentDraft();
     if (!draft) return false;
     const { change, error } = draftChange(draft, q.detail);
-    if (error) { say(error, "error"); return false; }
+    if (error) { sayDraft(error); return false; }
     return decide("correct", change);
   }
 
@@ -540,7 +567,8 @@
     // The server refuses a name that does not fit, so offer the name for editing.
     if (nameFits(group.chord, group.printed) === false) {
       startEdit({ voicing: group.printed, error: "", raw: null });
-      say(`${group.chord} does not fit the printed fingering. Check the name before correcting.`, "error");
+      sayDraft(`${group.chord} does not fit the printed fingering. ${suggestions(group.printed).length
+        ? "Pick a matching name in the form, or type one." : "Check the name before correcting."}`);
       return false;
     }
     return decide("correct", { voicing: group.printed });
@@ -1057,9 +1085,37 @@
       }).join("");
   }
 
+  // Names the fingering really spells. One that would be refused is never offered.
   function suggestions(voicing) {
-    const naming = window.ChordNaming;
-    return voicing && naming ? naming.suggestNames(parse(voicing)).slice(0, 4).map((item) => item.name) : [];
+    const naming = typeof window !== "undefined" && window.ChordNaming;
+    const suggest = naming && (naming.suggestShapeNames || naming.suggestNames);
+    if (!voicing || !suggest) return [];
+    return suggest(parse(voicing)).map((item) => item.name)
+      .filter((name) => nameFits(name, voicing) !== false).slice(0, 4);
+  }
+  // Unfinished fingering text has no names yet; the last valid one is not on screen.
+  const draftNames = (draft) => draft && !draft.error ? suggestions(draft.voicing) : [];
+
+  function soundText(voicing) {
+    // Sorted by pitch: on crossed strings the lowest string is not always the bass.
+    const naming = window.ChordNaming, read = naming?.shapeNotes || naming?.pcNotes;
+    const notes = read?.(parse(voicing)) || [];
+    return notes.length ? ` It sounds ${notes.join(", ")}, with ${notes[0]} in the bass.` : "";
+  }
+
+  function fitText(draft, names) {
+    const chord = draft.chord.trim();
+    if (draft.error) return { text: "Finish the fingering to see names that match it." };
+    if (!draft.voicing || !chord) return { text: "" };
+    const fits = nameFits(chord, draft.voicing);
+    if (fits === false) return {
+      kind: "error",
+      text: `${chord} does not fit this fingering, so it cannot be saved.${soundText(draft.voicing)} ` +
+        (names.length ? "Pick a matching name or type one." : "No matching name was found. Type one, or check the fingering."),
+    };
+    if (fits && chord !== draft.base.chord)
+      return { kind: "ok", text: `${chord} fits this fingering. It is saved only when you press Correct.` };
+    return { text: "" };
   }
 
   function mountEditor() {
@@ -1069,11 +1125,17 @@
     if (editor?.key === draftKey(q.groupId)) return;
     slot.innerHTML = `<section class="rq-edit" aria-label="Correct the selected chords"><h2>Correct the selected chords</h2>
       <div class="rq-edit-grid"><div><label for="rqName">Chord name</label><input id="rqName" type="text" autocomplete="off" spellcheck="false">
-      <div id="rqNames" class="rq-names" aria-label="Names that fit the fingering"></div><p id="rqFit" class="rq-fit"></p></div>
+      <div id="rqNamesBox" role="group" aria-labelledby="rqNamesLabel" hidden><p id="rqNamesLabel" class="rq-names-label">Names that match this fingering</p>
+      <div id="rqNames" class="rq-names"></div></div><p id="rqFit" class="rq-fit" role="status"></p></div>
       <div id="rqFretboard"></div></div></section>`;
     const input = el("rqName");
     input.value = draft.chord;
-    const changed = () => { captureDraft(); paintNames(); };
+    const changed = () => {
+      if (!editor) return; // Still filling the form in.
+      captureDraft();
+      clearDraftMessage();
+      paintNames();
+    };
     const fretboard = window.Fretboard(el("rqFretboard"), changed, { showIntervals: false });
     if (draft.voicing) fretboard.set(parse(draft.voicing));
     const text = el("rqFretboard").querySelector(".fb-text");
@@ -1082,6 +1144,7 @@
       text.dispatchEvent(new Event("input", { bubbles: true })); // Shows why it is not valid yet.
     }
     input.addEventListener("input", changed);
+    text.addEventListener("input", changed); // The fretboard reports only finished text.
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); if (!event.repeat) sendCorrection(); }
     });
@@ -1092,18 +1155,27 @@
   function paintNames() {
     const draft = editor && drafts.get(editor.key);
     if (!draft || !el("rqNames")) return;
-    el("rqNames").innerHTML = suggestions(draft.voicing).map((name, index) =>
+    const names = draftNames(draft), fit = fitText(draft, names);
+    el("rqNamesBox").hidden = !names.length;
+    // Clicking a name first blurs the fingering field, which reports a change.
+    // Replacing the button then would lose the click, so keep buttons that still apply.
+    const buttons = names.map((name, index) =>
       `<button type="button" data-rq-name="${index}">${esc(name)} <kbd>${index + 1}</kbd></button>`).join("");
-    el("rqFit").textContent = draft.voicing && draft.chord.trim() && nameFits(draft.chord.trim(), draft.voicing) === false
-      ? "This name does not fit the fingering, so it cannot be saved yet." : "";
+    if (editor.buttons !== buttons) el("rqNames").innerHTML = editor.buttons = buttons;
+    for (const button of el("rqNames").querySelectorAll("button"))
+      button.setAttribute("aria-pressed", String(names[button.dataset.rqName] === draft.chord.trim()));
+    el("rqFit").textContent = fit.text;
+    el("rqFit").dataset.kind = fit.kind || "";
   }
 
   // Fills the name only. Sending it stays a separate, counted decision.
   function fillName(index) {
-    const draft = editor && drafts.get(editor.key), name = draft && suggestions(draft.voicing)[index];
+    captureDraft();
+    const draft = editor && drafts.get(editor.key), name = draftNames(draft)[index];
     if (!name || q.writing || !canAct()) return false;
     editor.input.value = name;
     captureDraft();
+    clearDraftMessage();
     paintNames();
     return true;
   }
