@@ -29,3 +29,36 @@
 .scan-image-error {padding:20px;color:var(--bad);background:var(--panel)}
 .CodeMirror-dialog {background:var(--panel-2);color:var(--text);border-color:var(--border-2)}
 .CodeMirror-dialog input {color:var(--text)}
+/* ---- detect sections ---- */
+.sections-dialog{width:min(680px,calc(100vw - 32px));max-width:none;max-height:min(760px,calc(100dvh - 48px));padding:0;overflow:hidden;background:var(--panel);color:var(--text);border:1px solid var(--border-2);border-radius:12px}
+.sections-dialog[open]{display:flex;flex-direction:column}
+.sections-dialog::backdrop{background:#0009}
+.sections-head{display:flex;align-items:center;gap:12px;padding:14px 20px 10px}
+.sections-head h2{flex:1;margin:0;font-size:18px}
+.sections-head h2:focus{outline:none}
+.sections-dialog button{min-height:36px;border:1px solid transparent;border-radius:7px}
+#sectionsAll{background:transparent;color:var(--muted)}
+#sectionsAll:hover{color:var(--text)}
+.sections-body{flex:1 1 auto;min-height:0;overflow:auto;padding:0 20px 12px}
+.sections-body p{margin:0}
+#sectionsIntro{color:var(--muted);text-wrap:pretty}
+#sectionsList{margin:8px 0 0;padding:0;list-style:none}
+.sections-row{display:grid;grid-template-columns:20px minmax(0,1fr) minmax(130px,200px);align-items:center;gap:4px 10px;padding:12px 0;border-top:1px solid var(--border)}
+.sections-row>input[type=checkbox]{width:18px;height:18px;margin:0}
+.sections-place{padding:6px 0;font-weight:600;overflow-wrap:anywhere;cursor:pointer}
+.sections-label{width:100%;min-width:0;min-height:36px}
+.sections-label[aria-invalid=true]{border-color:var(--bad)!important}
+.sections-detail{grid-column:2/-1;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.sections-chords{color:var(--text);font-weight:600}
+.sections-lyrics{font-style:italic}
+.sections-row.off .sections-place{color:var(--muted);font-weight:400}
+#sectionsMessage{margin:0;padding:10px 20px;background:var(--bad-bg);color:var(--bad)}
+#sectionsMessage:empty{padding:0}
+.sections-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;padding:12px 20px;border-top:1px solid var(--border)}
+@media (max-width:560px){
+  .sections-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}
+  .sections-head,.sections-body,.sections-actions,#sectionsMessage:not(:empty){padding-inline:14px}
+  .sections-row{grid-template-columns:20px minmax(0,1fr)}
+  .sections-label{grid-column:2}
+  .sections-actions button{flex:1 1 110px;min-height:44px}
+}

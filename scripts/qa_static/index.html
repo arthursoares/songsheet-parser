@@ -179,6 +179,7 @@
   <div class="col left" id="pages"></div>
   <div class="col right">
     <div class="chord-workspace">
+      <button type="button" id="detectSections" title="Suggest where Intro, Verse, Chorus and other sections start" aria-haspopup="dialog">Detect sections</button>
       <div id="barsDisplay" class="bars-display" aria-label="Bars display">
         <label><input type="checkbox" data-display="diagrams" checked> Diagrams</label>
         <label><input type="checkbox" data-display="notes" checked> Notes</label>
@@ -425,6 +426,23 @@
   <section id="shapes" class="col shapes hidden" aria-label="Library shapes"></section>
 </div>
 <div id="toastStatus" class="qa-toast" role="status" aria-live="polite" hidden></div>
+<dialog id="sectionsDialog" class="sections-dialog" aria-labelledby="sectionsTitle" aria-describedby="sectionsIntro">
+  <div class="sections-head">
+    <h2 id="sectionsTitle" tabindex="-1">Detect sections</h2>
+    <button type="button" id="sectionsAll">Select none</button>
+  </div>
+  <div class="sections-body">
+    <p id="sectionsIntro"></p>
+    <ol id="sectionsList"></ol>
+    <datalist id="sectionsNames"><option value="Intro"></option><option value="Verse"></option><option value="Pre-chorus"></option><option value="Chorus"></option><option value="Bridge"></option><option value="Solo"></option><option value="Interlude"></option><option value="Outro"></option></datalist>
+  </div>
+  <p id="sectionsMessage" role="alert"></p>
+  <div class="sections-actions">
+    <button type="button" id="sectionsRetry" hidden>Detect again</button>
+    <button type="button" id="sectionsCancel">Cancel</button>
+    <button type="button" id="sectionsApply" class="btn-primary">Apply</button>
+  </div>
+</dialog>
 <dialog id="unsavedDialog" class="unsaved-dialog" aria-labelledby="unsavedTitle" aria-describedby="unsavedMessage">
   <h2 id="unsavedTitle">Unsaved changes</h2>
   <p id="unsavedMessage"></p>
@@ -450,6 +468,7 @@
 <script src="voicing_audio.js"></script>
 <script src="fretboard.js"></script>
 <script src="diagram.js"></script>
+<script src="section_detection.js"></script>
 <script src="chord_dictionary.js"></script>
 <script src="harmony.js"></script>
 <!-- app_* split: core first (state/undo globals), entry (app.js) last -->
@@ -470,6 +489,7 @@
 <script src="app_shell.js"></script>
 <script src="app_review_queue.js"></script>
 <script src="app_song.js"></script>
+<script src="app_sections.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -115,6 +115,28 @@ CRITICAL RULES:
    In particular do NOT emit "page_count": null — leave the key out entirely.
    ("key" may be null if no key is shown.)
 
+7. SECTIONS — follow PRINTED HEADINGS ONLY:
+   - A structural heading is a short standalone title printed apart from the lyrics
+     that names a part of the song, in Portuguese or English: "Introdução", "Intro",
+     "Estrofe", "Verso", "Verse", "Refrão", "Chorus", "Ponte", "Bridge", "Solo",
+     "Interlúdio", "Final", "Coda", "Outro".
+   - Each clearly printed heading starts a new section at the first bar it stands
+     over or before. Bars before the first heading stay in a section with "label": null.
+     Never split a bar. A heading with no bars after it on this page gets "bars": [].
+   - "label" is the heading EXACTLY as printed: same language, case, accents and
+     numbering ("REFRÃO 2" stays "REFRÃO 2"). Do not translate, expand, or correct it;
+     leave out only a trailing colon.
+   - A heading is NEVER lyrics: do not put it in any "text". The same word sung
+     inside a lyric line stays in "text" and starts no section.
+   - NEVER guess a label from the music, the words, or repeated lines. With no
+     printed heading, put all of the song's bars on this page in ONE section with
+     "label": null. A new staff line, a gap, or the top of a page does not start a
+     section, and a page that continues an earlier part starts with "label": null.
+   - Emit each printed heading once, with only the bars printed under it. Do not copy
+     bars or repeat a section for instructions such as "2x", "Repetir refrão" or
+     "D.C. ao Fim"; those are not headings. Titles, composers, keys, tempo and rhythm
+     markings are not headings either.
+
 Return ONLY the JSON object."""
 
 
