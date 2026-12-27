@@ -4,6 +4,8 @@
 /* ---- tool row ---- */
 .song-tools{display:none;flex:0 0 auto;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:-6px 0 8px}
 body:is([data-view=bars],[data-view=lyrics]) .song-tools{display:flex}
+/* The save message hangs just under the narrow header; keep the tools clear of it. */
+@media (max-width:899px){body[data-view=bars] .song-tools{margin-top:12px}}
 .col.right:has(#bars>:is(.empty,.load-error)) .song-tools{display:none}
 .song-tools>button{min-height:30px;padding:3px 10px;background:transparent;border:1px solid transparent;border-radius:7px;color:var(--muted);font-size:13px}
 .song-tools>button:hover{background:var(--panel-2);border-color:transparent;color:var(--text)}
@@ -13,7 +15,7 @@ body:is([data-view=bars],[data-view=lyrics]) .song-tools{display:flex}
 #songShow[aria-expanded=true]::after{margin-bottom:-1px;transform:rotate(225deg)}
 .song-display .bars-display{gap:4px 14px;padding:0 4px;font-size:13px}
 .song-display .bars-display label{min-height:30px}
-body[data-view=lyrics] :is(#songShow,#songStructure,#songDisplay){display:none}
+body[data-view=lyrics] :is(#songShow,#songStructure,#detectSections,#songDisplay){display:none}
 body[data-view=bars] #songTips{display:none}
 
 /* ---- chart: four bars to a line, ruled like the page ---- */
